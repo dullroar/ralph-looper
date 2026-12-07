@@ -64,7 +64,7 @@ Every repository has these directories. Add other directories when the project n
 
 ### plans/
 
-- A plan is a folder `plans/<plan-name>/`. Copy `plans/for-each-plan/` to start one.
+- A plan is a folder `plans/<plan-name>/`. Copy `plans/for-each-plan/` from [repo-template](https://github.com/dullroar/repo-template) to start one.
 - `goal.md`: the goal, and the Ralph loop prompt near the top.
 - `plan.md`: the high-level plan. It has a `gist` front-matter key.
 - `steps/`: one Markdown file for each step. A step is small enough for a small model or agent to implement, test and verify alone.
