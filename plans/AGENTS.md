@@ -19,6 +19,7 @@ Read the list. Open only the plans whose "Read me when" line matches your task.
 
 <!-- BEGIN GENERATED INDEX -->
 
-<!-- Nothing to list yet. -->
+* [run-reliability/plan.md](./run-reliability/plan.md)
+  Read me when: you plan or run a long refactor and want fewer avoidable retries while keeping room for findings.
 
 <!-- END GENERATED INDEX -->
