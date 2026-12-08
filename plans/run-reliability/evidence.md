@@ -12,6 +12,8 @@ On 2026-12-08 the immediate local clones had 80 plan directories under `HEAD:pla
 | In `compliance_poc`, commits `d977a3c`, `cd11c55` and `b202cbd` show an allowed scope amendment, another block and reopening after a rebase. The runner saves the contract at the worktree’s start commit. Fanout already has an amendment chain and a separate post-run follow-up record. | Compare the retained contract before launching the next worker. Verify the revised base once. Keep fanout verification and its operator record authoritative. |
 | The LOS container and screen audits added repairs after verification (`95f8e44`, `0b12124`). The edition closing check found six defects and spawned a repair and second build. The first repair dependency introduced a cycle, corrected at `38c221ea`. The archived LOS closing record says the owner replaced its last audit with a separate system test. | Recheck the graph after each amendment. Require the original final gate or an explicit owner disposition. Track discoveries separately from repeated failed attempts. |
 
+At the rollout planning check, 36 immediate local checkout paths with a recognizable owner origin represented 34 distinct repositories. Only the template checkout had `scripts/plan_preflight.py` at its checked-out revision. Duplicate clones and unrecognized origins make this a local baseline. The rollout uses the authenticated owner inventory and verifies actual remote default branches.
+
 ### Inspect the sources
 
 Use `git show <commit>` in the named clone. For the live-plan snapshot, use `git grep -h '^status:' 2d802a4 -- 'plans/role-pilot/steps/*.md'`. This works while the plan branch advances. The edition examples are on `plan/edition-review-followup` in `aprende-a-programar-como-un-bicho-raro`.

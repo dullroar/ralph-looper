@@ -7,7 +7,7 @@ touches:
   - plans/run-reliability/records/verification.md
   - .github/workflows/context.yml
 lane: none
-gate: python3 tests/test_long_run.py && python3 tests/test_explain_batch.py && python3 tests/test_resume_amendment.py && python3 tests/test_runbook.py && python3 tests/test_report.py && python3 tests/test_fanout.py && bash tests/run.sh && command -v pwsh && bash tests/run-pwsh.sh && python3 scripts/check_context.py
+gate: python3 tests/test_target_preflight.py && python3 tests/test_long_run.py && python3 tests/test_explain_batch.py && python3 tests/test_resume_amendment.py && python3 tests/test_runbook.py && python3 tests/test_report.py && python3 tests/test_fanout.py && bash tests/run.sh && command -v pwsh && bash tests/run-pwsh.sh && python3 scripts/check_context.py
 claimed_by: ""
 claimed_at: ""
 evidence: ""
@@ -21,7 +21,7 @@ Run from a clean integrated checkout. Build a small temporary Git target with a 
 
 Compare the old runner at `169789e` and the integrated runner against identical inputs and job count in separate scratch trees. Count actual fake worker invocations, verified merges, gate executions, repeated stale attempts and new repair steps. Put the commands, revisions, denominators, output summaries and differences in `records/verification.md`. Demonstrate at least one saved invocation in the stale case, unchanged gate text, preserved work and a completed audit in the new case. Verify that a timeout, skipped platform test, unmerged step or blocked run cannot appear as successful. Record machine timings as observations only.
 
-Add the new offline regressions to the existing runner-tests CI job. Execute both real drivers with PowerShell installed. Keep every existing check and pin. Run the documented planner workflow on a target with and without template preflight. Leave a specific decision about a possible template link in the verification record. Record residual risks and any mismatch before closing.
+Add the new offline regressions to the existing runner-tests CI job. Execute both real drivers with PowerShell installed. Keep every existing check and pin. Run the documented planner workflow on a target with and without template preflight. Record checker discovery and invocation through both drivers. Confirm a latent conflict stops the first worker, a corrected plan runs, and the legacy case reports the missing checker. Record the tested runner revision for the pilot and fleet.
 
 ## Done when
 

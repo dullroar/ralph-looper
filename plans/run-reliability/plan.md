@@ -8,7 +8,7 @@ gist: "Read me when: you plan or run a long refactor and want fewer avoidable re
 
 Start with the [archived and in-flight evidence](evidence.md). A worker can discover that a change needs a shared fixture. The planner can often find that fixture before dispatch. A worker cannot predict what a later system audit will find. Give the orchestrator a cheap way to act on both cases.
 
-**For the planner.** Start with the acceptance command. Trace one real example from source through generator, consumers, fixtures and final artifact. Put the files that must change in `touches`. Record which test setup may change and which expected behavior must hold. List shared resources beside the step. Use the target’s `scripts/plan_preflight.py`, where available, before launch and after changing the graph. The template already implements the latent-conflict check.
+**For the planner.** Start with the acceptance command. Trace one real example from source through generator, consumers, fixtures and final artifact. Put the files that must change in `touches`. Record which test setup may change and which expected behavior must hold. List shared resources beside the step. Use `scripts/plan_preflight.py` before launch and after changing the graph. The fleet rollout installs the same checker from `repo-template` at that path in every target. Both drivers discover it on the plan branch and run it automatically.
 
 **For the orchestrator.** After a failure, read the first failing phase, the saved revision, the gate output and the worker’s Resume notes. Retry a repairable implementation error with that evidence. An obsolete contract needs a plan change. A new finding can become a new step ahead of the closing gate. Continue independent branches of work. Escalate changes to acceptance, delegated authority or budget to the owner.
 
@@ -28,12 +28,22 @@ An orchestrator acting within the approved goal can add or split repair steps, a
 | [03b-report](steps/03b-report.md) | Counts of merges, retries and unknown outcomes in mixed ledgers | 03 |
 | [04-resume-amendment](steps/04-resume-amendment.md) | Detect a stale retained contract before dispatch | 02, 03 |
 | [04b-reconcile](steps/04b-reconcile.md) | Preserve committed work through an authorized amendment | 04 |
-| [05-orchestrator-guide](steps/05-orchestrator-guide.md) | A restart and amendment runbook exercised from a fresh checkout | 01, 03b, 04b |
+| [04c-target-preflight](steps/04c-target-preflight.md) | Invoke the committed target checker on launch, resume and plan changes | 04b |
+| [05-orchestrator-guide](steps/05-orchestrator-guide.md) | A restart and amendment runbook exercised from a fresh checkout | 01, 03b, 04c |
 | [06-replay](steps/06-replay.md) | Independent integrated replay, parity and before/after evidence | 05 |
+| [07-prepare-rollout](steps/07-prepare-rollout.md) | Reconcile the owner inventory, pin the template, and prepare child seeds and verification | 06 |
+| [08-pilot](steps/08-pilot.md) | Run and publish the pilot children and verify their default branches | 07 |
+| [09-pilot-lessons](steps/09-pilot-lessons.md) | Apply what the pilot found and assign every remaining target | 08 |
+| [10-fleet](steps/10-fleet.md) | Run, verify and publish the remaining child loops in bounded waves | 09 |
+| [11-coverage](steps/11-coverage.md) | Prove checker and runner coverage against the complete owner inventory | 10 |
+
+## Parent loop and child loops
+
+This plan is the parent. After the runner replay passes, it uses the existing fanout tool to drive one adoption loop per target needing work. The source is `repo-template` at `11adb408ed5b43cc79aca476c6a4cdb1eac663c9`. The deliverable is the checker on each remote default branch and evidence that Ralph actually used it. A seeded child, a successful local run or a green CI check alone cannot satisfy the parent gate. See the [rollout procedure](rollout.md) and the [earlier pilot](../archive/controls-rollout/steps/15-run-pilot.md).
 
 ## Parallelism
 
-The first three steps own disjoint files. Start with two jobs. Step 03 runs both shell suites. Measure wall time with that load before increasing jobs. After step 03 merges, the report can run alongside step 04. Step 04b changes the drivers after 04. Step 05 owns shared navigation and the worker prompt. Step 06 tests the merged result. Every step uses a private temporary repository for its examples. Fanout jobs multiply the number of possible child workers. Set both limits when estimating machine capacity.
+The first three steps own disjoint files. Start with two jobs. Step 03 runs both shell suites. Measure wall time with that load before increasing jobs. After step 03 merges, the report can run alongside step 04. Steps 04, 04b and 04c change the drivers in sequence. Step 05 owns shared navigation and the worker prompt. Step 06 tests the merged result. Start the pilot with two child loops and one worker per child. Use pilot timings to set fleet wave size.
 
 ## Start and resume
 
@@ -47,17 +57,17 @@ python3 -I lib/pick_step.py ready plans/run-reliability --max 2
 ./ralph-looper --repo . --plan run-reliability --jobs 2
 ```
 
-Run the same driver invocation after an interruption. Use the existing [routing guide](../../docs/routing.md) for usage-limit handoff and operator waits. Completion requires exit 0 and the integrated evidence in step 06.
+Run the same driver invocation after an interruption. Use the existing [routing guide](../../docs/routing.md) for usage-limit handoff and operator waits. Step 06 proves the runner changes. Steps 08 and 10 are operator gates. Resume the parent after each wave has published its verified results. Completion requires exit 0 and the inventory reconciliation in step 11.
 
 ## Acceptance and limits
 
 Use fake workers, fixed inputs and separate counters for worker launches, gate runs, merged steps and new findings. Compare the same fixture and job count against the starting runner and the integrated runner. The stale-contract case must save at least one worker launch. The audit case must add a useful step, preserve the closing gate and finish after restart. Historical reports give context. They cannot measure the change on future production plans.
 
-Keep runtime records outside Git. Preserve compatibility for plans without a target preflight, ledgers without outcome records and worktrees from an earlier driver. A stale contract is about the assigned step and its eligibility. An unrelated sibling merge is routine. A worker may change a step file for its evidence, but it cannot authorize a change to its own gate or scope.
+Keep runtime records outside Git. A legacy checkout can continue with a visible missing-checker diagnostic during adoption. It stays outstanding in fleet coverage. Preserve compatibility for ledgers without outcome records and worktrees from an earlier driver. A stale contract is about the assigned step and its eligibility. An unrelated sibling merge is routine. A worker may change a step file for its evidence, but it cannot authorize a change to its own gate or scope.
 
 ## Risks and decisions
 
 - Over-serializing a plan can hide a bad ownership split. Prefer one writer for a generated artifact or a shared registry. Serialize a shared resource when isolation costs more than it saves.
 - A green step can still leave a cross-step failure. Give the integrated final gate its own step and link new repair steps to it. Report a skipped or replaced gate with its disposition.
 - A successful single-repo amendment can fail a fanout seed check. Keep the existing fanout rules, including their restrictions on changed gates and the set of seed steps. Use a separately verified follow-up plan for new child steps that the seed verifier cannot accept.
-- Evaluate a short link from `repo-template` after the runner guide and replay are verified. The template already owns the plan skeleton, hook/count rules and static preflight. This plan changes only `ralph-looper`.
+- Pin the checker and its proof fixtures from the template. Keep its conflict rules there. A pilot finding can change the rollout recipe. A change to checker semantics requires an upstream fix, a reviewed pin and new proofs for earlier targets.
