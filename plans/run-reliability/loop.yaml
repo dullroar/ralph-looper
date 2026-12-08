@@ -1,0 +1,6 @@
+# Parallelize the guide, preview and diagnostics within the measured host capacity.
+jobs: 2
+max_attempts: 3
+step_timeout_minutes: 60
+gate_timeout_minutes: 30
+gate_shell: bash
