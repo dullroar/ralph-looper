@@ -1,10 +1,11 @@
 ---
 id: 00b-pwsh-baseline
-status: blocked
+status: pending
 depends_on: []
 touches:
   - ralph-looper.ps1
   - tests/run-pwsh.sh
+  - tests/run.sh
 lane: none
 gate: command -v pwsh && bash tests/run-pwsh.sh && bash tests/run.sh
 claimed_by: ""
@@ -26,6 +27,8 @@ The orchestrator found two defects:
 More defects can follow. Fix the PowerShell driver until `tests/run-pwsh.sh` passes all its cases. The bash driver is the reference for behavior. Do not change `ralph-looper` (bash). Change `tests/run-pwsh.sh` only to correct a defect in the test itself, never to weaken an expected result. Record each defect, its cause and the fix in the evidence.
 
 Run `bash tests/run-pwsh.sh` and `bash tests/run.sh`. Record their wall time. Later steps use this time to size the gate load.
+
+Orchestrator amendment, 2026-12-08: the launch environment sets `AGENT_CMD_CLAUDE`, and the driver passes it to the gate. Both shell suites must remove inherited `AGENT_CMD_*` and `LOCAL_AGENT_CMD` before they start a driver, so `tests/run.sh` is now in `touches`. The orchestrator added that line on the step branch. Verify it and run the exact gate.
 
 ## Done when
 
