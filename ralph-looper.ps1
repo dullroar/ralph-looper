@@ -5,6 +5,8 @@
 #                           [-OnLimit wait|handoff] [-MaxIterations N]
 #        ./ralph-looper.ps1 -Repo PATH -Plan NAME -Status | -Pause | -Resume
 #        ./ralph-looper.ps1 -Capabilities   (print the supported features, one a line)
+#        ./ralph-looper.ps1 -Repo PATH -Plan NAME -Reconcile STEP -PlanHead SHA -Reason TEXT [-VerifyOnly]
+#        ./ralph-looper.ps1 -Repo PATH -Plan NAME -ReconcileStatus STEP   (read-only)
 #
 # A step can name its executor in front matter: `agent:` (claude, codex, copilot, local, script,
 # operator), `fallback:` and `run:` (for script steps). See docs/routing.md. The driver reads
@@ -20,6 +22,11 @@
 # spaces) if set, else `local-coder-agent` on PATH. It gets the same arguments as claude.
 # A retained step worktree does not start again if the plan changed its contract (AMENDED STEP) or if
 # it is not eligible now (HELD STEP). See lib/resume_step.py.
+# -Reconcile moves one stopped, clean step to an amendment that is committed on the plan branch. SHA is
+# the reviewed plan head. It starts no worker. The next run resumes the step. With -VerifyOnly it also
+# runs the gate, scope, secret and merge checks now. A failed check uses no attempt and the step stays
+# open. -ReconcileStatus shows the state, also after a conflict or an interruption.
+# Exit codes of -Reconcile: 0 done, 2 bad arguments, 3 a loop runs, 11 refused or a check failed.
 # Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked (also an amended or held step),
 #             12 waiting for operator, 75 usage limit (handoff).
 #Requires -Version 7.0
@@ -32,6 +39,8 @@ param(
     [ValidateSet('wait', 'handoff')][string]$OnLimit = 'wait',
     [int]$MaxIterations = 1000,
     [switch]$Status, [switch]$Pause, [switch]$Resume, [switch]$Capabilities,
+    [string]$Reconcile = '', [string]$PlanHead = '', [string]$Reason = '', [switch]$VerifyOnly,
+    [string]$ReconcileStatus = '',
     [string]$Worker = ''    # internal: run one step in this process
 )
 Set-StrictMode -Version Latest
@@ -42,6 +51,7 @@ if ($Capabilities) {
     exit 0
 }
 if (-not $Plan) { Write-Error 'ralph-looper: -Plan is required'; exit 2 }
+if ($VerifyOnly -and -not $Reconcile) { [Console]::Error.WriteLine('ralph-looper: -VerifyOnly needs -Reconcile'); exit 2 }
 if ($Agent -notin 'claude', 'codex', 'copilot', 'local') { Write-Error "ralph-looper: unknown -Agent '$Agent'"; exit 2 }
 
 $Here = Split-Path -Parent $PSCommandPath
@@ -95,6 +105,11 @@ if ($Status) {
     if (Test-Path (Join-Path $Work 'PAUSE')) { Write-Host 'PAUSED' }
     if (Test-Path $Ledger) { Get-Content $Ledger -Tail 3 | ForEach-Object { $_.Substring(0, [Math]::Min(300, $_.Length)) } }
     exit 0
+}
+
+if ($ReconcileStatus) {
+    & $Py -I (Join-Path $Here 'lib/resume_step.py') --inspect $RepoRoot $Plan $Work $ReconcileStatus
+    exit $LASTEXITCODE
 }
 
 $StepTimeoutMin = [double](Get-Cfg 'step_timeout_minutes' '45')
@@ -296,6 +311,11 @@ function Write-ScriptLedger([string]$sid, [int]$rc, [int]$secs, [string]$tier, [
 
 # Count a failed attempt. Block the step after MaxAttempts.
 function Register-Failure([string]$sid, [int]$attempts, [System.Collections.Generic.List[string]]$buf, [string]$message) {
+    if ($VerifyOnly) {   # no worker ran: no attempt, and the step stays open
+        Set-Content (Join-Path $Work "results/$sid") 'fail'
+        $buf.Add("result: $message (verify only: no attempt used)")
+        return
+    }
     Set-Content (Join-Path $Work "attempts/$sid") ($attempts + 1); Set-Content (Join-Path $Work "results/$sid") 'fail'
     $buf.Add("result: $message")
     if (($attempts + 1) -ge $MaxAttempts) {
@@ -360,6 +380,12 @@ function Invoke-Step([string]$sid) {
     } else { $startRev = (git -C $RepoRoot rev-parse $Branch).Trim() }
     $a = New-Attempt $sid $Agent $attempts
     if (-not (Save-Spec $startRev $rel $spec)) { Write-Outcome $a 'setup' 'failed'; Set-Content $res 'fail'; "result: $sid has no step file at the plan commit $startRev"; return }
+    if ($VerifyOnly) {   # reconciled work: the checks only, no worker
+        $exe = 'reconcile'; $model = 'no-worker'; $rc = 'none'; $a.Route = $exe
+        $sfile = Join-Path $swt $rel
+        $buf.Add("verifying step $sid (reconciled work, no worker)")
+        Invoke-Verify; return
+    }
     $fmAgent = Get-Field $spec 'agent'; $fallback = Get-Field $spec 'fallback'
     $exe = if ($fmAgent) { $fmAgent } else { $Agent }
     if ($fallback -and ($attempts -ge 1 -or -not (Test-CanRun $exe))) { $exe = $fallback }
@@ -413,7 +439,12 @@ function Invoke-Step([string]$sid) {
         if ($ublock -match '(?m)^outcome: limit') { Write-Outcome $a 'executor' 'limit'; Set-Content $res 'limit'; $buf -join "`n"; return }
     }
 
-    # ---- verify: the driver checks the scope and runs the gate itself. It does not trust the agent. ----
+    Invoke-Verify
+}
+
+# ---- verify: the driver checks the scope and runs the gate itself. It does not trust the agent. ----
+# Invoke-Verify reads the variables of Invoke-Step.
+function Invoke-Verify {
     $changed = @(Invoke-Pick same $spec $sfile)
     if ($LASTEXITCODE -ne 0) {
         $a.ChangedKeys = @($changed | Where-Object { $_ }) -join ','
@@ -423,7 +454,7 @@ function Invoke-Step([string]$sid) {
     }
     $gate = Get-Field $spec 'gate'
     $gateOk = Test-Gate $a $gate $swt
-    & $Py -I $Usage --record-gate $a.Gate --ledger $Ledger --step $sid --route $exe --attempt ($attempts + 1) --attempt-id "$($a.Id)" *> $null
+    if (-not $VerifyOnly) { & $Py -I $Usage --record-gate $a.Gate --ledger $Ledger --step $sid --route $exe --attempt ($attempts + 1) --attempt-id "$($a.Id)" *> $null }
     if (-not $gateOk) {
         Write-Outcome $a 'gate' 'failed'
         $how = if ($a.GateTimeout) { 'timeout' } elseif ($null -ne $a.GateExit) { "exit $($a.GateExit)" } else { 'exit none' }
@@ -470,7 +501,8 @@ function Invoke-Step([string]$sid) {
         Set-Content $res 'done'; $buf.Add("result: $sid done (gate passed, merged into $Branch)")
     } else {
         Write-Outcome $a 'merge' 'failed'
-        Set-Content (Join-Path $Work "attempts/$sid") ($attempts + 1); Set-Content $res 'fail'
+        if (-not $VerifyOnly) { Set-Content (Join-Path $Work "attempts/$sid") ($attempts + 1) }
+        Set-Content $res 'fail'
         $buf.Add("result: $sid MERGE CONFLICT (see logs/merge.err); worktree kept")
     }
     $buf -join "`n"
@@ -480,7 +512,24 @@ if ($Worker) { Invoke-Step $Worker; exit 0 }
 
 # ---- single instance: the lock handle is not inherited by child processes ----
 $LockHandle = Lock-File (Join-Path $Work '.lock') 0
-if (-not $LockHandle) { Write-Error "ralph-looper: another loop runs for $RepoName/$Plan (lock held)."; exit 3 }
+if (-not $LockHandle) { [Console]::Error.WriteLine("ralph-looper: another loop runs for $RepoName/$Plan (lock held)."); exit 3 }
+
+# ---- reconcile one step with a committed amendment (the driver lock is held) ----
+if ($Reconcile) {
+    $lines = @(& $Py -I (Join-Path $Here 'lib/resume_step.py') --reconcile $RepoRoot $Plan $Work $Reconcile --plan-head $PlanHead --reason $Reason)
+    $code = $LASTEXITCODE
+    Say-Block ($lines -join "`n")
+    if ($code -eq 4) { $code = 0 }
+    elseif ($code -eq 0 -and -not $VerifyOnly) { Say "run the loop again to resume $Reconcile" }
+    elseif ($code -eq 0) {
+        $rf = Join-Path $Work "results/$Reconcile"
+        Remove-Item -Force -ErrorAction SilentlyContinue $rf
+        Say-Block (@(Invoke-Step $Reconcile) -join "`n")
+        if (-not (Test-Path $rf) -or (Get-Content $rf -Raw).Trim() -ne 'done') { $code = 11 }
+    }
+    $LockHandle.Dispose()
+    exit $code
+}
 
 Say "start: repo=$RepoName plan=$Plan agent=$Agent jobs=$Jobs work=$Work"
 $iter = 0; $stall = 0; $result = 0

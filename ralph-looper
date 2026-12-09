@@ -6,6 +6,8 @@
 #                     [--jobs N] [--on-limit wait|handoff] [--max-iterations N]
 #        ralph-looper --repo PATH --plan NAME --status | --pause | --resume
 #        ralph-looper --capabilities   (print the supported features, one a line)
+#        ralph-looper --repo PATH --plan NAME --reconcile STEP --plan-head SHA --reason TEXT [--verify-only]
+#        ralph-looper --repo PATH --plan NAME --reconcile-status STEP   (read-only)
 #
 # A step can name its executor in front matter: `agent:` (claude, codex, copilot, local, script,
 # operator), `fallback:` and `run:` (for script steps). See docs/routing.md. The driver reads
@@ -16,6 +18,11 @@
 # You can kill this script at any time. Run it again, with any agent, to continue.
 # A retained step worktree does not start again if the plan changed its contract (AMENDED STEP) or if
 # it is not eligible now (HELD STEP). See lib/resume_step.py.
+# --reconcile moves one stopped, clean step to an amendment that is committed on the plan branch. SHA is
+# the reviewed plan head. It starts no worker. The next run resumes the step. With --verify-only it also
+# runs the gate, scope, secret and merge checks now. A failed check uses no attempt and the step stays
+# open. --reconcile-status shows the state, also after a conflict or an interruption.
+# Exit codes of --reconcile: 0 done, 2 bad arguments, 3 a loop runs, 11 refused or a check failed.
 # Exit codes: 0 all steps done, 3 already running, 10 stopped early, 11 blocked (also an amended or
 #             held step), 12 waiting for operator, 75 usage limit (handoff).
 set -uo pipefail
@@ -25,6 +32,7 @@ HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 . "$HERE/lib/agents.sh"
 
 repo="." plan="" agent="${RALPH_AGENT:-claude}" jobs=1 on_limit=wait max_iter=1000 mode=run
+step_arg="" plan_head="" reason="" VERIFY_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) repo="$2"; shift 2 ;;
@@ -35,12 +43,20 @@ while [ $# -gt 0 ]; do
     --on-limit) on_limit="$2"; shift 2 ;;
     --max-iterations) max_iter="$2"; shift 2 ;;
     --status|--pause|--resume) mode="${1#--}"; shift ;;
+    --reconcile|--reconcile-status) mode="${1#--}"; step_arg="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+    --plan-head) plan_head="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+    --reason) reason="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+    --verify-only) VERIFY_ONLY=1; shift ;;
     --capabilities) printf '%s\n' step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced; exit 0 ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "ralph-looper: unknown argument '$1'" >&2; exit 2 ;;
   esac
 done
 [ -n "$plan" ] || { echo "ralph-looper: --plan is required" >&2; exit 2; }
+case "$mode" in
+  reconcile*) [ -n "$step_arg" ] || { echo "ralph-looper: --$mode needs a step id" >&2; exit 2; } ;;
+esac
+[ "$VERIFY_ONLY" = 0 ] || [ "$mode" = reconcile ] || { echo "ralph-looper: --verify-only needs --reconcile" >&2; exit 2; }
 REPO="$(git -C "$repo" rev-parse --show-toplevel)" || exit 2
 REPO_NAME="$(basename "$REPO")"
 WORK="${RALPH_WORK:-$HOME/repo-work}/$REPO_NAME/$plan"
@@ -69,6 +85,10 @@ if [ "$mode" = status ]; then
   [ -f "$WORK/PAUSE" ] && echo "PAUSED"
   [ -f "$LEDGER" ] && tail -n 3 "$LEDGER" | cut -c1-300
   exit 0
+fi
+
+if [ "$mode" = reconcile-status ]; then
+  python3 -I "$HERE/lib/resume_step.py" --inspect "$REPO" "$plan" "$WORK" "$step_arg"; exit $?
 fi
 
 cfg() {  # cfg key default : flat `key: value` lines in plans/<plan>/loop.yaml
@@ -200,6 +220,9 @@ record_merge() {  # record_merge HEAD BASE : after merge_step. Record a merge on
 # attempt_failed MESSAGE : count a failed attempt; block the step after MAX_ATTEMPTS.
 # Uses the locals of run_step (sid, attempts, buf, rel).
 attempt_failed() {
+  if [ "$VERIFY_ONLY" = 1 ]; then   # no worker ran: no attempt, and the step stays open
+    echo fail > "$WORK/results/$sid"; buf+=$'\n'"result: $1 (verify only: no attempt used)"; return
+  fi
   echo $((attempts+1)) > "$WORK/attempts/$sid"; echo fail > "$WORK/results/$sid"
   buf+=$'\n'"result: $1"
   if [ $((attempts+1)) -ge "$MAX_ATTEMPTS" ]; then
@@ -266,6 +289,10 @@ run_step() {
     record_outcome setup failed
     echo fail > "$WORK/results/$sid"; echo "result: $sid has no step file at the plan commit ${base:-?}"; return
   fi
+  if [ "$VERIFY_ONLY" = 1 ]; then   # reconciled work: the checks only, no worker
+    exe=reconcile model=no-worker rc=none buf="verifying step $sid (reconciled work, no worker)"
+    verify_step; return
+  fi
   fm_agent="$($PICK field "$spec" agent)"; fallback="$($PICK field "$spec" fallback)"
   exe="${fm_agent:-$agent}"
   if [ -n "$fallback" ] && { [ "$attempts" -ge 1 ] || ! can_run "$exe"; }; then exe="$fallback"; fi
@@ -330,7 +357,12 @@ run_step() {
     fi
   fi
 
-  # ---- verify: the driver checks the scope and runs the gate itself. It does not trust the agent. ----
+  verify_step
+}
+
+# ---- verify: the driver checks the scope and runs the gate itself. It does not trust the agent. ----
+# verify_step uses the locals of run_step.
+verify_step() {
   if ! changed="$($PICK same "$spec" "$swt/$rel")"; then
     changed_keys="${changed//$'\n'/,}"
     record_outcome contract failed
@@ -339,14 +371,14 @@ run_step() {
   fi
   gate="$($PICK field "$spec" gate)"
   if ! run_gate; then
-    record_gate fail
+    [ "$VERIFY_ONLY" = 1 ] || record_gate fail
     record_outcome gate failed
     local how="exit ${gate_exit:-none}"
     [ "$gate_timeout" = true ] && how="timeout"
     attempt_failed "$sid gate FAILED (gate $how, worker exit $rc, attempt $((attempts+1))/$MAX_ATTEMPTS; see logs/gate-$sid.out)"
     printf '%s\n' "$buf"; return
   fi
-  record_gate pass
+  [ "$VERIFY_ONLY" = 1 ] || record_gate pass
   allowed_txt="$($PICK scope "$swt" "$base" "$spec" "$rel" 2> "$WORK/logs/scope-$sid.out")"; scope_rc=$?
   if [ "$scope_rc" != 0 ]; then
     record_outcome scope failed
@@ -383,11 +415,26 @@ run_step() {
     buf+=$'\n'"result: $sid done (gate passed, merged into $BRANCH)"
   else
     record_outcome merge failed
-    echo $((attempts+1)) > "$WORK/attempts/$sid"; echo fail > "$WORK/results/$sid"
+    [ "$VERIFY_ONLY" = 1 ] || echo $((attempts+1)) > "$WORK/attempts/$sid"
+    echo fail > "$WORK/results/$sid"
     buf+=$'\n'"result: $sid MERGE CONFLICT (see logs/merge.err); worktree kept"
   fi
   printf '%s\n' "$buf"
 }
+
+# ---- reconcile one step with a committed amendment (the driver lock is held) ----
+if [ "$mode" = reconcile ]; then
+  python3 -I "$HERE/lib/resume_step.py" --reconcile "$REPO" "$plan" "$WORK" "$step_arg" \
+    --plan-head "$plan_head" --reason "$reason"
+  code=$?
+  [ "$code" = 4 ] && exit 0
+  [ "$code" = 0 ] || exit "$code"
+  [ "$VERIFY_ONLY" = 1 ] || { say "run the loop again to resume $step_arg"; exit 0; }
+  rm -f "$WORK/results/$step_arg"
+  run_step "$step_arg" 9>&-
+  [ "$(cat "$WORK/results/$step_arg" 2>/dev/null)" = done ] && exit 0
+  exit 11
+fi
 
 # ---- main loop ----
 say "start: repo=$REPO_NAME plan=$plan agent=$agent jobs=$jobs work=$WORK"

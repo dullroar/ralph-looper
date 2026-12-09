@@ -7,6 +7,8 @@ are skipped if pwsh is not on PATH (the step gate requires pwsh separately).
 """
 from __future__ import annotations
 
+import fcntl
+import json
 import os
 import shutil
 import subprocess
@@ -31,6 +33,13 @@ class BashDriver(unittest.TestCase):
     def command(self, jobs: int, iterations: int) -> list[str]:
         return [str(HERE / "ralph-looper"), "--repo", str(self.repo), "--plan", "p",
                 "--jobs", str(jobs), "--max-iterations", str(iterations)]
+
+    def reconcile_command(self, sid: str, head: str, reason: str, verify: bool) -> list[str]:
+        return [str(HERE / "ralph-looper"), "--repo", str(self.repo), "--plan", "p", "--reconcile", sid,
+                "--plan-head", head, "--reason", reason, *(["--verify-only"] if verify else [])]
+
+    def status_command(self, sid: str) -> list[str]:
+        return [str(HERE / "ralph-looper"), "--repo", str(self.repo), "--plan", "p", "--reconcile-status", sid]
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -255,12 +264,235 @@ class BashDriver(unittest.TestCase):
         self.assertIn("AMENDED STEP 01-a: the plan no longer has this step.", out)
         self.assertEqual(self.git("rev-parse", "step/p/01-a"), head)
 
+    # ---- reconcile ----
+    def plan_head(self) -> str:
+        return self.git("rev-parse", "plan/p")
+
+    def reconcile(self, head: str = "", reason: str = "widen the scope", verify: bool = False) -> tuple[int, str]:
+        self.log.write_text("", encoding="utf-8")
+        run = subprocess.run(self.reconcile_command("01-a", head or self.plan_head(), reason, verify),
+                             env=self.env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(self.calls(), [], "reconcile must start no worker")
+        return run.returncode, run.stdout + run.stderr
+
+    def amended_step(self, **change) -> str:
+        """Retain 01-a, then commit an amendment of its contract. Return the old step head."""
+        self.start("01-a")
+        head = self.retain()
+        self.step("01-a", self.plan_wt, **(change or {"extra": ("shared.txt",)}))
+        self.amend()
+        return head
+
+    def assert_refused(self, result: tuple[int, str], text: str, head: str) -> None:
+        rc, out = result
+        self.assertEqual(rc, 11, out)
+        self.assertIn("REFUSED", out)
+        self.assertIn(text, out)
+        self.assertEqual(self.git("rev-parse", "step/p/01-a"), head)
+        self.assertEqual((self.work / "attempts/01-a").read_text().strip(), "1")
+        self.assertFalse((self.work / "reconcile/01-a.json").exists())
+
+    def records(self) -> list[dict]:
+        return json.loads((self.work / "reconcile/01-a.json").read_text(encoding="utf-8"))
+
+    def ledger(self) -> str:
+        return (self.work / "ledger.jsonl").read_text(encoding="utf-8")
+
+    def commit_in_step(self, message: str = "worker") -> str:
+        swt = self.work / "worktrees/01-a"
+        self.git("add", "-A", cwd=swt)
+        self.git("commit", "-q", "-m", message, cwd=swt)
+        return self.git("rev-parse", "step/p/01-a")
+
+    def test_reconcile_then_resume_keeps_work_and_history(self) -> None:
+        head = self.amended_step()
+        old_base, new_base, ledger = self.base_of("01-a"), self.plan_head(), self.ledger()
+        rc, out = self.reconcile()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.base_of("01-a"), new_base)
+        step_head = self.git("rev-parse", "step/p/01-a")
+        self.git("merge-base", "--is-ancestor", head, step_head)
+        self.git("merge-base", "--is-ancestor", new_base, step_head)
+        self.assertEqual(self.git("rev-parse", f"refs/ralph/reconcile/p/01-a/{head[:12]}"), head)
+        entry = self.records()[0]
+        self.assertEqual([entry[k] for k in ("state", "step", "reason", "old_base", "new_base", "old_head",
+                                             "previous_attempts")],
+                         ["done", "01-a", "widen the scope", old_base, new_base, head, 1])
+        self.assertEqual((self.work / "attempts/01-a").read_text().strip(), "1")
+        self.assertEqual(self.ledger(), ledger)
+        rc, out = self.reconcile(head=new_base)  # repeated: no change
+        self.assertEqual(rc, 0, out)
+        self.assertIn("already reconciled", out)
+        self.assertEqual((self.git("rev-parse", "step/p/01-a"), len(self.records())), (step_head, 1))
+        rc, out = self.run_loop()
+        self.assertEqual((rc, self.calls()), (0, ["01-a"]), out)
+        self.assertEqual(self.git("show", "plan/p:01-a.part"), "work of 01-a")
+        self.assertTrue(self.ledger().startswith(ledger))
+
+    def test_verify_only_merges_without_a_worker(self) -> None:
+        self.amended_step(gate="test -f 01-a.part")
+        new_base = self.plan_head()
+        rc, out = self.reconcile(verify=True)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.status_of("01-a"), "done")
+        self.assertEqual(self.git("show", "plan/p:01-a.part"), "work of 01-a")
+        self.assertFalse((self.work / "worktrees/01-a").exists())
+        rc, out = self.reconcile(head=new_base, verify=True)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("merged before", out)
+
+    def test_verify_only_failed_gate_stays_open(self) -> None:
+        self.amended_step()
+        rc, out = self.reconcile(verify=True)
+        self.assertEqual(rc, 11, out)
+        self.assertIn("gate FAILED", out)
+        self.assertEqual(self.status_of("01-a"), "pending")
+        self.assertEqual((self.work / "attempts/01-a").read_text().strip(), "1")
+        self.assertTrue((self.work / "worktrees/01-a/01-a.part").is_file())
+
+    def test_verify_only_applies_the_amended_scope(self) -> None:
+        self.start("01-a")
+        self.retain()
+        self.step("01-a", self.plan_wt, gate="test -f 01-a.part")
+        path = self.plan_wt / "plans/p/steps/01-a.md"
+        path.write_text(path.read_text().replace("  - 01-a.part\n", ""))
+        self.amend("narrow")
+        rc, out = self.reconcile(verify=True)
+        self.assertEqual(rc, 11, out)
+        self.assertIn("outside touches: 01-a.part", out)
+        self.assertEqual(self.status_of("01-a"), "pending")
+
+    def test_reconcile_refusals_change_nothing(self) -> None:
+        head = self.amended_step()
+        self.assert_refused(self.reconcile(reason="  "), "--reason", head)
+        self.assert_refused(self.reconcile(head=self.base_of("01-a")), "the plan head is", head)
+        swt = self.work / "worktrees/01-a"
+        (swt / "dirty.txt").write_text("x\n")
+        self.assert_refused(self.reconcile(), "uncommitted changes", head)
+        self.assertTrue((swt / "dirty.txt").is_file())
+        (swt / "dirty.txt").unlink()
+        self.git("switch", "-q", "-c", "other", cwd=swt)
+        self.assert_refused(self.reconcile(), "not on refs/heads/step/p/01-a", head)
+        self.git("switch", "-q", "step/p/01-a", cwd=swt)
+        self.step("01-a", self.plan_wt, depends="09-none")
+        self.amend("unknown dependency")
+        self.assert_refused(self.reconcile(), "invalid graph", head)
+        self.step("03-d", self.plan_wt, status="blocked")
+        self.step("01-a", self.plan_wt, depends="03-d")
+        self.amend("unmet")
+        self.assert_refused(self.reconcile(), "dependency not done: 03-d", head)
+
+    def test_reconcile_needs_an_amendment(self) -> None:
+        self.start("01-a")
+        head = self.retain()
+        self.assert_refused(self.reconcile(), "no amendment", head)
+
+    def test_live_run_blocks_reconcile(self) -> None:
+        head = self.amended_step()
+        with open(self.work / ".lock", "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            rc, out = self.reconcile()
+        self.assertEqual(rc, 3, out)
+        self.assertEqual(self.git("rev-parse", "step/p/01-a"), head)
+
+    def test_overlap_with_active_work(self) -> None:
+        self.start("01-a", "02-b")
+        rc, out = self.run_loop(jobs=2, iterations=1, mode="partial")
+        self.assertEqual(rc, 10, out)
+        head = self.git("rev-parse", "step/p/01-a")
+        self.step("01-a", self.plan_wt, extra=("02-b.out",))
+        self.amend()
+        self.assert_refused(self.reconcile(), "overlaps the active step 02-b", head)
+
+    def test_sibling_merge_and_old_format_worktree(self) -> None:
+        self.start("01-a", "02-b")
+        self.retain()
+        (self.work / "base/01-a").unlink()
+        (self.plan_wt / "02-b.out").write_text("sibling\n")
+        self.step("02-b", self.plan_wt, status="done")
+        self.step("01-a", self.plan_wt, depends="02-b", gate="test -f 01-a.part && test -f 02-b.out")
+        self.amend("sibling and amendment")
+        rc, out = self.reconcile(verify=True)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.git("show", "plan/p:01-a.part"), "work of 01-a")
+        self.assertEqual(self.git("show", "plan/p:02-b.out"), "sibling")
+
+    def test_conflict_is_recoverable_by_hand(self) -> None:
+        self.start("01-a")
+        self.retain()
+        swt = self.work / "worktrees/01-a"
+        (swt / "01-a.part").write_text("worker\n")
+        head = self.commit_in_step()
+        (self.plan_wt / "01-a.part").write_text("plan\n")
+        self.step("01-a", self.plan_wt, extra=("shared.txt",))
+        self.amend("conflict")
+        self.assert_refused(self.reconcile(), "merge conflict", head)
+        self.assertEqual(self.git("status", "--porcelain", cwd=swt), "")
+        run = subprocess.run(self.status_command("01-a"), env=self.env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("verdict: amended", run.stdout)
+        self.assertIn(f"step head: {head}", run.stdout)
+        self.git("merge", "-q", "-X", "ours", "-m", "by hand", "plan/p", cwd=swt)
+        rc, out = self.reconcile()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((swt / "01-a.part").read_text(), "worker\n")
+
+    def test_worker_contract_edit_is_not_reconciled(self) -> None:
+        self.start("01-a")
+        self.retain()
+        self.step("01-a", self.work / "worktrees/01-a", gate="true")
+        head = self.commit_in_step("worker edits the gate")
+        self.step("01-a", self.plan_wt, extra=("shared.txt",))
+        self.amend()
+        rc, out = self.reconcile()
+        self.assertEqual(rc, 11, out)
+        self.assertEqual(self.git("rev-parse", "step/p/01-a"), head)
+
+    def test_interrupted_reconcile_completes_on_the_next_run(self) -> None:
+        self.amended_step()
+        old_base, new_base = self.base_of("01-a"), self.plan_head()
+        rc, out = self.reconcile()
+        self.assertEqual(rc, 0, out)
+        step_head = self.git("rev-parse", "step/p/01-a")
+        # The state of a stop after the Git update and before the runtime updates.
+        records = self.records()
+        records[0]["state"] = "started"
+        (self.work / "reconcile/01-a.json").write_text(json.dumps(records), encoding="utf-8")
+        (self.work / "base/01-a").write_text(old_base + "\n")
+        rc, out = self.run_loop()
+        self.assertEqual((rc, self.calls()), (11, []), out)
+        rc, out = self.reconcile(head=new_base)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.base_of("01-a"), self.records()[0]["state"], len(self.records())),
+                         (new_base, "done", 1))
+        self.assertEqual(self.git("rev-parse", "step/p/01-a"), step_head)
+
+    def test_fanout_child_needs_the_recorded_amendment(self) -> None:
+        head = self.amended_step()
+        commit = self.plan_head()
+        record = self.tmp / "work/fanout/parent/wave/targets/demo.json"
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"child_plan": "p"}), encoding="utf-8")
+        self.assert_refused(self.reconcile(), "fanout.py amend", head)
+        record.write_text(json.dumps({"child_plan": "p", "amendments": [{"commit": commit}]}), encoding="utf-8")
+        rc, out = self.reconcile()
+        self.assertEqual(rc, 0, out)
+
 
 @unittest.skipUnless(shutil.which("pwsh"), "pwsh is not installed")
 class PowerShellDriver(BashDriver):
     def command(self, jobs: int, iterations: int) -> list[str]:
         return ["pwsh", "-NoProfile", "-File", str(HERE / "ralph-looper.ps1"), "-Repo", str(self.repo),
                 "-Plan", "p", "-Jobs", str(jobs), "-MaxIterations", str(iterations)]
+
+    def reconcile_command(self, sid: str, head: str, reason: str, verify: bool) -> list[str]:
+        return ["pwsh", "-NoProfile", "-File", str(HERE / "ralph-looper.ps1"), "-Repo", str(self.repo),
+                "-Plan", "p", "-Reconcile", sid, "-PlanHead", head, "-Reason", reason,
+                *(["-VerifyOnly"] if verify else [])]
+
+    def status_command(self, sid: str) -> list[str]:
+        return ["pwsh", "-NoProfile", "-File", str(HERE / "ralph-looper.ps1"), "-Repo", str(self.repo),
+                "-Plan", "p", "-ReconcileStatus", sid]
 
 
 if __name__ == "__main__":
