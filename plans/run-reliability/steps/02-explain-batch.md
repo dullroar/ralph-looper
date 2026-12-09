@@ -1,15 +1,15 @@
 ---
 id: 02-explain-batch
-status: pending
+status: done
 depends_on: []
 touches:
   - lib/pick_step.py
   - tests/test_explain_batch.py
 lane: none
 gate: python3 tests/test_explain_batch.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T01:50:12Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Explain the next batch without starting a run
