@@ -1,6 +1,6 @@
 ---
 id: 00b-pwsh-baseline
-status: pending
+status: done
 depends_on: []
 touches:
   - ralph-looper.ps1
@@ -8,9 +8,9 @@ touches:
   - tests/run.sh
 lane: none
 gate: command -v pwsh && bash tests/run-pwsh.sh && bash tests/run.sh
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T01:56:51Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Make the PowerShell driver pass its existing test
