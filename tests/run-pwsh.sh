@@ -8,6 +8,8 @@ if ! command -v pwsh >/dev/null 2>&1; then
   exit 0
 fi
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
+# An inherited override (for example from an outer loop) wins over AGENT_CMD and starts a real agent.
+unset ${!AGENT_CMD_@} LOCAL_AGENT_CMD
 TMP="$(mktemp -d)"; [ -n "${KEEP:-}" ] || trap 'rm -rf "$TMP"' EXIT; echo "tmp=$TMP"
 export RALPH_WORK="$TMP/work" AGENT_CMD="bash $HERE/tests/fake-agent.sh" RALPH_AGENT=claude
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
