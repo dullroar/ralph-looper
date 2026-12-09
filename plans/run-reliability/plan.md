@@ -41,7 +41,8 @@ An orchestrator acting within the approved goal can add or split repair steps, a
 | [10b-ci-trigger-check](steps/10b-ci-trigger-check.md) | Repair: accept only a CI workflow that runs on pull requests; Docker test image facts (added by the orchestrator) | 10a |
 | [10c-docker-seed](steps/10c-docker-seed.md) | Repair: finish 10b; Docker facts in the child seed (added by the orchestrator) | 10b |
 | [10-fleet](steps/10-fleet.md) | Run, verify and publish the remaining child loops in bounded waves | 09 |
-| [11-coverage](steps/11-coverage.md) | Prove checker and runner coverage against the complete owner inventory | 10 |
+| [11a-owner-exclusions](steps/11a-owner-exclusions.md) | Repair: owner exclusion of archived repositories and the coverage label (added by the orchestrator) | 10 |
+| [11-coverage](steps/11-coverage.md) | Prove checker and runner coverage against the complete owner inventory | 11a |
 
 ## Parent loop and child loops
 

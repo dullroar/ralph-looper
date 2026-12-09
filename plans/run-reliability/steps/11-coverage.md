@@ -1,7 +1,7 @@
 ---
 id: 11-coverage
-status: blocked
-depends_on: [10-fleet]
+status: pending
+depends_on: [11a-owner-exclusions]
 touches:
   - plans/run-reliability/records/preflight-coverage.md
 lane: none
@@ -22,6 +22,8 @@ Write counts of discovered, newly adopted, already current and outstanding repos
 ## Done when
 
 The gate passes. Record the revision, commands and observed results. Preserve the evidence needed to resume.
+
+Owner decisions, 2026-12-09: the two archived repositories are excluded on the record (step 11a adds the decision kind). The Spanish edition and this repository adopt the checker now in catch-up wave `fleet-08`. The operator writes `operator/owner-inventory-final.json`; it exists now. Copy the coverage label of the gate into the record. Do not call a result with exclusions "full fleet coverage".
 
 ## Resume notes
 
