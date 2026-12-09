@@ -26,6 +26,20 @@ In `tests/test_explain_batch.py`, run the CLI on scratch plans. Compare selected
 
 The gate passes and the step records the commands, results and revision. Keep the gate and scope from the plan branch.
 
+## Results
+
+Revision of the code and tests: `288ed6b`.
+
+| Command | Result |
+| --- | --- |
+| `python3 tests/test_explain_batch.py` | 15 tests passed |
+| `python3 scripts/check_context.py` | All checks passed |
+| `python3 -I lib/pick_step.py explain plans/run-reliability --max 2` | Selected `00b-pwsh-baseline` and `01-planner-guide`. The checker is absent (adoption gap). |
+
+The shell suites (`tests/run.sh`, `tests/run-pwsh.sh`) did not run. The plan gives them to other steps at this time.
+
+The module text of `lib/pick_step.py` documents the output format. `--max` is mandatory for `explain` and must be 1 or more. The behavior of `ready` does not change.
+
 ## Resume notes
 
 (none)
