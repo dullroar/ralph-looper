@@ -37,4 +37,4 @@ The gate passes and the step records the commands, results and revision. Keep th
 
 ## Resume notes
 
-(none)
+Done. Gate: `python3 plans/run-reliability/fleet/test_rollout.py` (13 tests OK) and `python3 scripts/check_context.py` (ok). Changed `render.py` (docker in touches, step line, route, target.json), `seed/steps/03-integrate.md`, `child.py` (docker result in verify), the seed test and `README.md`. The operator must run `reconcile --operator --refreeze`.

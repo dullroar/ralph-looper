@@ -165,11 +165,12 @@ def seed_for(cfg: lib.Config, pin: dict, row: dict) -> dict[str, bytes]:
     plan = f"plans/{lib.CHILD}"
     indexes = ["plans/AGENTS.md"] if info["index_builder"] else []
     lint = lib.lint_facts(cfg.repos / row["name"], row["base_sha"])
+    docker = info.get("docker") or {"dockerfiles": [], "allowlist": "", "touches": []}
     if info["workflows"]:
         preferred = [p for p in info["workflows"] if Path(p).stem in ("context", "ci", "test", "tests")]
         workflow, route = (preferred or info["workflows"])[0], "model"
-    elif lint["configs"]:
-        # A linter setting needs an edit that only an agent step makes. The agent also adds the workflow.
+    elif lint["configs"] or docker["touches"]:
+        # A linter setting or a Docker image needs an edit that only an agent step makes. The agent also adds the workflow.
         workflow, route = ".github/workflows/plan-preflight.yml", "model"
     else:
         workflow, route = ".github/workflows/plan-preflight.yml", "script"
@@ -195,11 +196,16 @@ def seed_for(cfg: lib.Config, pin: dict, row: dict) -> dict[str, bytes]:
         "INSTALL_TOUCHES": touches(lib.probe.CHECKER, lib.probe.TESTS, f"{lib.probe.FIXTURES}/**",
                                    f"{plan}/steps/02-install.md", *scripts_index, *indexes),
         "INTEGRATE_TOUCHES": touches(workflow, "docs/plan-preflight.md", *docs_index, *lint["configs"],
-                                     f"{plan}/steps/03-integrate.md", *indexes),
+                                     *docker["touches"], f"{plan}/steps/03-integrate.md", *indexes),
         "LINT_STEP": ("- This repository has linter settings in " + ", ".join(f"`{c}`" for c in lint["configs"])
                       + f". Add `{lib.probe.CHECKER}` and `{lib.probe.TESTS}` to the exclude list of each linter "
                       "that reads them (for example `extend-exclude`). Never edit the two pinned files. "
                       "The gate reads the settings files.\n") if lint["configs"] else "",
+        "DOCKER_STEP": ("- This repository has a Docker test image that cannot import the checker: "
+                        + ", ".join(f"`{c}`" for c in docker["touches"])
+                        + f". Make the image able to import `{lib.probe.CHECKER}`. Add a `COPY` line for it, or add "
+                        "the file to the `.dockerignore` allowlist. Never edit the two pinned files.\n")
+        if docker["touches"] else "",
         "VERIFY_TOUCHES": touches(f"{plan}/records/verify.json", f"{plan}/steps/04-verify.md", *indexes),
         # A model step has no `agent:` line: the operator selects the agent with --agent.
         "ROUTE": f"agent: script\nrun: python3 {plan}/tools/child.py integrate\n" if route == "script" else "",
@@ -217,7 +223,7 @@ def seed_for(cfg: lib.Config, pin: dict, row: dict) -> dict[str, bytes]:
     files["reference/target.json"] = (json.dumps(
         {"pin": pin["commit"], "base_sha": row["base_sha"], "workflow": workflow,
          "workflows": info["workflows"], "context_check": info["context_check"], "routed": routed,
-         "checker_before": info["checker"], "lint": lint, "payload": payload}, indent=2, sort_keys=True) + "\n").encode()
+         "checker_before": info["checker"], "lint": lint, "docker": docker, "payload": payload}, indent=2, sort_keys=True) + "\n").encode()
     return files
 
 

@@ -625,6 +625,17 @@ class CiTriggerTests(unittest.TestCase):
         self.assertEqual(facts["no-docker"], {"dockerfiles": [], "allowlist": "", "touches": []})
         rows = {r["name"]: r for r in render.reconcile(cfg)["rows"]}
         self.assertEqual(rows["image"]["content"]["docker"], facts["image"])
+        pin = lib.load_pin(cfg)
+        seed = render.seed_for(cfg, pin, rows["image"])
+        text = seed["steps/03-integrate.md"].decode()
+        self.assertIn("  - docker/Dockerfile.test\n", text)
+        self.assertIn("  - .dockerignore\n", text)
+        self.assertIn("Docker test image", text)
+        self.assertNotIn("agent: script", text)  # no workflow and a Docker fact: the agent step
+        self.assertEqual(json.loads(seed["reference/target.json"])["docker"], facts["image"])
+        plain = render.seed_for(cfg, pin, rows["no-docker"])["steps/03-integrate.md"].decode()
+        self.assertNotIn("Docker test image", plain)
+        self.assertIn("agent: script", plain)
 
 
 def child_module():

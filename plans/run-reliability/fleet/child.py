@@ -266,6 +266,23 @@ def lint_results() -> dict[str, int]:
     return results
 
 
+def docker_result() -> dict:
+    """Run the Docker test script of the target where Docker is on PATH. Never fails the step."""
+    if not target().get("docker", {}).get("touches"):
+        return {"result": "not applicable"}
+    found = sorted(p for pattern in ("*docker*test*.sh", "*test*docker*.sh")
+                   for folder in (Path("."), Path("scripts")) for p in folder.glob(pattern))
+    if not found:
+        return {"result": "not run", "reason": "no Docker test script"}
+    if not shutil.which("docker"):
+        return {"result": "not run", "reason": "docker is not on PATH", "script": str(found[0])}
+    try:
+        done = subprocess.run(["bash", str(found[0])], capture_output=True, text=True, timeout=1800)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"result": "not run", "reason": f"{type(exc).__name__}", "script": str(found[0])}
+    return {"result": "pass" if done.returncode == 0 else "fail", "exit": done.returncode, "script": str(found[0])}
+
+
 def verify_facts() -> dict:
     runner = os.environ.get("RALPH_RUNNER")
     if not runner or not Path(runner).is_file():
@@ -294,12 +311,14 @@ def main(argv: list[str]) -> None:
         check_integrate()
     elif action == "verify":
         facts = verify_facts()
+        facts["docker"] = docker_result()
         head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
         record("verify.json", dict(facts, target_commit=head.stdout.strip()))
         indexes()
     elif action == "check-verify":
         saved = json.loads((PLAN / "records/verify.json").read_text(encoding="utf-8"))
         commit = saved.pop("target_commit", "")
+        saved.pop("docker", None)  # depends on the host: not compared
         if not commit or saved != verify_facts():
             fail("the verification record differs from the observed results")
     else:

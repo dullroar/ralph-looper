@@ -57,6 +57,14 @@ The child adds the two vendored files (`scripts/plan_preflight.py`, `tests/test_
 
 New workflow files made by the script step set `persist-credentials: false` on the checkout. A new checkout step that an agent adds gets the same setting. The workflows that exist stay as they are.
 
+## Docker test images
+
+The renderer copies the `docker` facts of the inventory into `reference/target.json`. A target has these facts if a Dockerfile copies `tests` but not all of `scripts`, or if `.dockerignore` is an allowlist. The Dockerfile and `.dockerignore` go into `touches` of `03-integrate`. The step tells the agent to make the image able to import `scripts/plan_preflight.py`. A target with such facts and no qualifying workflow gets the agent step, not the script step.
+
+`child.py verify` runs the Docker test script of the target (a file such as `scripts/docker-test.sh`) where `docker` is on `PATH`. It records the result in `verify.json` under `docker`. Without Docker, it records `not run` and does not fail. `check-verify` does not compare this field, because it depends on the host.
+
+After a change of these rules, the operator runs `reconcile --operator --refreeze`.
+
 ## Targets with routed docs
 
 Some targets use an older context layout. They have `scripts/build_context_indexes.py`. Each routed Markdown file needs front matter with `gist: "Read when: ..."`. The builder writes the index between the markers of `docs/README.md` (or `README.md`). The renderer detects this layout at the base and records `routed` (`builder`, `indexes`, `doc_index`) in `reference/target.json`. For this layout:
