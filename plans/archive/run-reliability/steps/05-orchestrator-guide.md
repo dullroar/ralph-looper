@@ -50,7 +50,7 @@ Commands and results:
 
 The PowerShell suite was not run in this step. No driver code changed. The test checks only that the PowerShell options in the command table are driver parameters. It does not execute PowerShell examples.
 
-The example commands and expected output have one source: [orchestration.md](../../../docs/orchestration.md). [test_runbook.py](../../../tests/test_runbook.py) runs them in a temporary checkout.
+The example commands and expected output have one source: [orchestration.md](../../../../docs/orchestration.md). [test_runbook.py](../../../../tests/test_runbook.py) runs them in a temporary checkout.
 
 | Guide block | Expected result (observed) |
 | --- | --- |

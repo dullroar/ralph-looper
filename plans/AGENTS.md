@@ -21,7 +21,5 @@ Read the list. Open only the plans whose "Read me when" line matches your task.
 
 * [adopt-plan-preflight/plan.md](./adopt-plan-preflight/plan.md)
   Read me when: you adopt the plan preflight checker in this repository.
-* [run-reliability/plan.md](./run-reliability/plan.md)
-  Read me when: you plan or run a long refactor and want fewer avoidable retries while keeping room for findings.
 
 <!-- END GENERATED INDEX -->

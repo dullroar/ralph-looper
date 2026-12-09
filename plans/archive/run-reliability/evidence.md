@@ -20,5 +20,5 @@ Use `git show <commit>` in the named clone. For the live-plan snapshot, use `git
 
 - [LOS glossary follow-up](https://github.com/dullroar/reg-driven-los-poc/blob/2d802a4a01dd3c09cc6ff5ec14abe462f3d8b6b8/plans/role-pilot/steps/r04-glossary-terms.md), [LOS system test audit](https://github.com/dullroar/reg-driven-los-poc/blob/bf663ea250263da2923ce904baae133490f92653/plans/archive/systest-fix-1/records/audit.md) and [LOS closing record](https://github.com/dullroar/reg-driven-los-poc/blob/bf663ea250263da2923ce904baae133490f92653/plans/archive/los-poc/records/closed.md).
 - [Template preflight proof](https://github.com/dullroar/repo-template/blob/11adb408ed5b43cc79aca476c6a4cdb1eac663c9/plans/archive/plan-preflight/records/verify.md).
-- [Pilot lessons](../archive/controls-rollout/lessons/pilot.md), [fleet lessons](../archive/controls-rollout/lessons/fleet.md) and [route report](../archive/controls-rollout/route-report.md).
-- [Runner verification and routing](../../docs/routing.md) and [fanout amendments](../../docs/fanout.md).
+- [Pilot lessons](../controls-rollout/lessons/pilot.md), [fleet lessons](../controls-rollout/lessons/fleet.md) and [route report](../controls-rollout/route-report.md).
+- [Runner verification and routing](../../../docs/routing.md) and [fanout amendments](../../../docs/fanout.md).

@@ -46,7 +46,7 @@ An orchestrator acting within the approved goal can add or split repair steps, a
 
 ## Parent loop and child loops
 
-This plan is the parent. After the runner replay passes, it uses the existing fanout tool to drive one adoption loop per target needing work. The source is `repo-template` at `11adb408ed5b43cc79aca476c6a4cdb1eac663c9`. The deliverable is the checker on each remote default branch and evidence that Ralph actually used it. A seeded child, a successful local run or a green CI check alone cannot satisfy the parent gate. See the [rollout procedure](rollout.md) and the [earlier pilot](../archive/controls-rollout/steps/15-run-pilot.md).
+This plan is the parent. After the runner replay passes, it uses the existing fanout tool to drive one adoption loop per target needing work. The source is `repo-template` at `11adb408ed5b43cc79aca476c6a4cdb1eac663c9`. The deliverable is the checker on each remote default branch and evidence that Ralph actually used it. A seeded child, a successful local run or a green CI check alone cannot satisfy the parent gate. See the [rollout procedure](rollout.md) and the [earlier pilot](../controls-rollout/steps/15-run-pilot.md).
 
 ## Parallelism
 
@@ -64,7 +64,7 @@ python3 -I lib/pick_step.py ready plans/run-reliability --max 2
 ./ralph-looper --repo . --plan run-reliability --jobs 2
 ```
 
-Run the same driver invocation after an interruption. Use the existing [routing guide](../../docs/routing.md) for usage-limit handoff and operator waits. Step 06 proves the runner changes. Steps 08 and 10 are operator gates. Resume the parent after each wave has published its verified results. Completion requires exit 0 and the inventory reconciliation in step 11.
+Run the same driver invocation after an interruption. Use the existing [routing guide](../../../docs/routing.md) for usage-limit handoff and operator waits. Step 06 proves the runner changes. Steps 08 and 10 are operator gates. Resume the parent after each wave has published its verified results. Completion requires exit 0 and the inventory reconciliation in step 11.
 
 ## Acceptance and limits
 

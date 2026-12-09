@@ -1,6 +1,6 @@
 # Roll out the plan preflight with a Ralph loop of Ralph loops
 
-Use `run-reliability` as the parent. Use `adopt-plan-preflight` as the child in each repository that needs an update. Each child has its own goal, steps, gates, plan branch and runtime state. The parent resumes from wave records. The [archived controls rollout](../archive/controls-rollout/plan.md) used this arrangement. The [fanout guide](../../docs/fanout.md) gives the tool contract.
+Use `run-reliability` as the parent. Use `adopt-plan-preflight` as the child in each repository that needs an update. Each child has its own goal, steps, gates, plan branch and runtime state. The parent resumes from wave records. The [archived controls rollout](../controls-rollout/plan.md) used this arrangement. The [fanout guide](../../../docs/fanout.md) gives the tool contract.
 
 ## Establish the denominator
 

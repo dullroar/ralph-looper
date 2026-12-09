@@ -31,7 +31,7 @@ All files with repository names are outside Git, in `$RALPH_WORK/ralph-looper/ru
 ## Reconcile
 
 ```bash
-python3 plans/run-reliability/fleet/render.py reconcile --operator --refreeze
+python3 plans/archive/run-reliability/fleet/render.py reconcile --operator --refreeze
 ```
 
 Without `--operator`, the tool uses no credential. It cannot read a private remote, so that repository stays `outstanding`. The operator runs the command above to classify private repositories.
@@ -41,10 +41,10 @@ A repository is `current`, `adopt` or `outstanding`. Each `outstanding` row has 
 ## Render and run a wave
 
 ```bash
-python3 plans/run-reliability/fleet/render.py render pilot
-python3 plans/run-reliability/fleet/render.py render pilot <name> <name> --replace
-python3 plans/run-reliability/fleet/render.py render fleet --size 5
-python3 plans/run-reliability/fleet/render.py render fleet --size 5 --replace
+python3 plans/archive/run-reliability/fleet/render.py render pilot
+python3 plans/archive/run-reliability/fleet/render.py render pilot <name> <name> --replace
+python3 plans/archive/run-reliability/fleet/render.py render fleet --size 5
+python3 plans/archive/run-reliability/fleet/render.py render fleet --size 5 --replace
 ```
 
 The second command is only for a different pilot choice, before the first run. `render fleet` makes numbered waves for the ready targets that have no wave. After a later reconcile, it makes catch-up waves with the next numbers. `--replace` for `fleet` sets aside each numbered wave that has no fanout state and renders them all again. Use it after a change of the seed. A wave that has fanout state needs `fanout.py amend` or `followup`. The pilot wave is never touched by this option.
@@ -136,11 +136,11 @@ For a merge that keeps ancestry, set `merge` to `ancestry`. Then `pr` is not nec
 ## Gates
 
 ```bash
-python3 plans/run-reliability/fleet/check_rollout.py inventory
-python3 plans/run-reliability/fleet/check_rollout.py wave pilot
-python3 plans/run-reliability/fleet/check_rollout.py prepared-fleet
-python3 plans/run-reliability/fleet/check_rollout.py wave fleet
-python3 plans/run-reliability/fleet/check_rollout.py coverage
+python3 plans/archive/run-reliability/fleet/check_rollout.py inventory
+python3 plans/archive/run-reliability/fleet/check_rollout.py wave pilot
+python3 plans/archive/run-reliability/fleet/check_rollout.py prepared-fleet
+python3 plans/archive/run-reliability/fleet/check_rollout.py wave fleet
+python3 plans/archive/run-reliability/fleet/check_rollout.py coverage
 ```
 
 The `wave` and `coverage` gates fetch from the remotes. The `coverage` gate also needs read access to each remote.

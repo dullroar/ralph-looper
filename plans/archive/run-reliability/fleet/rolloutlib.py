@@ -15,7 +15,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 FLEET = Path(__file__).resolve().parent
-RUNNER_ROOT = FLEET.parents[2]
+# The runner root holds lib/pick_step.py. Search upward, so the tools also work from plans/archive/.
+RUNNER_ROOT = next(p for p in FLEET.parents if (p / "lib" / "pick_step.py").is_file())
 sys.path.insert(0, str(FLEET))
 sys.path.insert(0, str(RUNNER_ROOT / "lib"))
 import child  # noqa: E402

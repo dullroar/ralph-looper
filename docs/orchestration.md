@@ -118,7 +118,7 @@ Before it starts a worker, each driver runs `scripts/plan_preflight.py plans/<pl
 - Conflict or checker error: the original diagnostic, then `PREFLIGHT FAILED: no worker started`, exit 11. No attempt is counted. Correct the plan or the checker on the plan branch, then resume.
 - No checker (legacy checkout): `preflight: NOTICE: ... The plan is NOT CHECKED. Dispatch continues for compatibility.` Do not record this as a pass.
 
-For a missing or out-of-date checker, use the [fleet rollout](../plans/run-reliability/rollout.md). It gives the pinned source. `--reconcile --verify-only` starts no worker and does not run the checker.
+For a missing or out-of-date checker, use the [fleet rollout](../plans/archive/run-reliability/rollout.md). It gives the pinned source. `--reconcile --verify-only` starts no worker and does not run the checker.
 
 ## Before launch: the planner finds a missing source
 
@@ -447,7 +447,7 @@ A child plan of a [fan-out](fanout.md) is audited by its parent. The rules for o
 | Seed or plan change during a run | Commit it on `plan/<child_plan>`, files under `plans/<child_plan>/` only. Record it with `fanout.py amend` before `--reconcile`. Reconciliation refuses an unrecorded change. |
 | New child steps | `fanout.py verify` requires the same step files as the seed. Do not append a step. Use a separately verified follow-up plan. |
 | Fix after the run is done | `fanout.py followup`: one commit at a time, no change under `plans/<child_plan>/`. |
-| Publication | The operator publishes through the review process of the repository, then runs `fanout.py published`. A squash merge needs other proof, as in the [rollout](../plans/run-reliability/rollout.md#publish-and-verify). |
+| Publication | The operator publishes through the review process of the repository, then runs `fanout.py published`. A squash merge needs other proof, as in the [rollout](../plans/archive/run-reliability/rollout.md#publish-and-verify). |
 
 ## Actions for the operator only
 
