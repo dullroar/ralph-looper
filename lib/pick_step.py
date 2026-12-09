@@ -7,6 +7,34 @@ Commands:
       its status is `pending` and every `depends_on` step is `done`. Steps in --active (already
       running or being resumed) count as busy: a new step must not touch the same files.
       Steps in --skip are not started (for example an operator step that waits in this run).
+  pick_step.py explain PLAN_DIR --max N [--active ID,ID] [--skip ID,ID]
+      Preview the batch that `ready` selects, with a reason for each step. Read-only: it reads the
+      step files and runs nothing (no gate, no `run` command, no checker, no Git). N is 1 or more.
+      Exit 0 = report printed. Exit 2 = bad arguments, bad plan path or unreadable step file.
+      Output is one JSON object. Its keys:
+        schema          Format version (1).
+        max             N.
+        selected        Ids that `ready` prints for the same arguments, in the same order.
+        active          The --active ids. Each one uses a slot, also if it has no step file.
+        unknown_active  --active ids with no step file. unknown_skip: the same for --skip.
+        steps           One object for each step file, in picker order: `id`, `file`, `status`,
+                        `agent` ("operator" = a person does the step) and `reason`. A step has
+                        one reason: the first that applies in this list.
+          already_active      The step is in --active.
+          template            The id starts with `00-`.
+          skipped             The step is in --skip.
+          status_ineligible   The status is not `pending`.
+          dependency_pending  `waiting_on` lists each dependency that is not done (`step`,
+                              `status`; status null = no such step file).
+          overlapping_path    The step clashes with an active or selected step. `blockers` lists
+          shared_lane         each clash: `step`, `kind` ("path" or "lane") and `paths` (this
+                              step's pattern, then the other pattern) or `lane`. The first
+                              blocker sets the reason.
+          capacity_reached    The step can run, but no slot is free.
+          selected            The step is in the batch.
+        checker         The canonical checker of the repository: `path`, `present`, `root`,
+                        `command` (run it in `root`) and `note`. `present` false = adoption gap.
+        model           The limit of the preview: one batch, declared constraints only.
   pick_step.py summary PLAN_DIR
       Print counts. Exit 0 = all done, 10 = work remains, 11 = blocked and nothing can run,
       12 = only operator steps can run (waiting for operator).
@@ -28,6 +56,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -35,6 +64,9 @@ from pathlib import Path
 
 DRIVER_KEYS = ("gate", "touches", "agent", "fallback", "run")
 INDEX_FILES = ("memory/AGENTS.md", "plans/AGENTS.md", "scripts/AGENTS.md")
+CHECKER = "scripts/plan_preflight.py"
+MODEL_NOTE = ("One batch from declared constraints only (status, depends_on, touches, lane, slots). "
+              "It does not predict gate results, later batches, agent availability or undeclared shared files.")
 
 
 def unquote(v: str) -> str:
@@ -126,22 +158,117 @@ def cmd_ready(plan_dir: Path, args: list[str]) -> int:
         limit = int(args[args.index("--max") + 1])
     active, skip = id_list(args, "--active"), id_list(args, "--skip")
     steps = load(plan_dir)
-    chosen: list[str] = []
-    busy = [steps[a] for a in active if a in steps]
-    for sid, meta in steps.items():
-        if len(chosen) + len(active) >= limit and limit > 0:
-            break
-        if sid in active or sid in skip or meta.get("status") != "pending" or sid.startswith("00-"):
+    for sid, reason, _ in decide(steps, limit, active, skip):
+        if reason != "selected":
             continue
-        if not all(done(steps, d) for d in as_list(meta.get("depends_on"))):
-            continue
-        if any(clash(meta, b) for b in busy):
-            continue
-        chosen.append(sid)
-        busy.append(meta)
+        meta = steps[sid]
         print(json.dumps({"id": sid, "file": meta["_file"], "tier": meta.get("tier", ""),
-                          "agent": meta.get("agent", "") if isinstance(meta.get("agent"), str) else "",
-                          "touches": as_list(meta.get("touches"))}))
+                          "agent": agent_name(meta), "touches": as_list(meta.get("touches"))}))
+    return 0
+
+
+def agent_name(meta: dict) -> str:
+    return meta.get("agent", "") if isinstance(meta.get("agent"), str) else ""
+
+
+def blockers(meta: dict, busy: list[tuple[str, dict]]) -> list[dict]:
+    """Name each clash of META with a busy step. It is empty only if `clash` is false for all."""
+    found: list[dict] = []
+    for other_id, other in busy:
+        if not clash(meta, other):
+            continue
+        pair = next(([a, b] for a in as_list(meta.get("touches")) for b in as_list(other.get("touches"))
+                     if overlaps(a, b)), None)
+        if pair:
+            found.append({"step": other_id, "kind": "path", "paths": pair})
+        lane = meta.get("lane")
+        if lane and lane != "none" and lane == other.get("lane"):
+            found.append({"step": other_id, "kind": "lane", "lane": lane})
+    return found
+
+
+def decide(steps: dict, limit: int, active: list[str], skip: list[str]):
+    """Yield (id, reason, details) for each step. `ready` and `explain` share these rules.
+    A limit of 0 or less means no limit."""
+    chosen = 0
+    busy = [(a, steps[a]) for a in active if a in steps]
+    for sid, meta in steps.items():
+        details: dict = {}
+        if sid in active:
+            reason = "already_active"
+        elif sid.startswith("00-"):
+            reason = "template"
+        elif sid in skip:
+            reason = "skipped"
+        elif meta.get("status") != "pending":
+            reason = "status_ineligible"
+        elif waiting := [d for d in as_list(meta.get("depends_on")) if not done(steps, d)]:
+            reason = "dependency_pending"
+            details["waiting_on"] = [{"step": d, "status": steps[d].get("status") if d in steps else None}
+                                     for d in waiting]
+        elif found := blockers(meta, busy):
+            reason = "overlapping_path" if found[0]["kind"] == "path" else "shared_lane"
+            details["blockers"] = found
+        elif limit > 0 and chosen + len(active) >= limit:
+            reason = "capacity_reached"
+        else:
+            reason = "selected"
+            chosen += 1
+            busy.append((sid, meta))
+        yield sid, reason, details
+
+
+def explain_args(args: list[str]) -> tuple[int, list[str], list[str]]:
+    values: dict[str, str] = {}
+    for i in range(0, len(args), 2):
+        flag = args[i]
+        if flag not in ("--max", "--active", "--skip") or flag in values or i + 1 >= len(args):
+            raise ValueError(f"unknown, repeated or incomplete option: {flag}")
+        values[flag] = args[i + 1]
+    if not re.fullmatch(r"[0-9]+", values.get("--max", "")) or int(values["--max"]) < 1:
+        raise ValueError("--max needs a job count of 1 or more")
+    return int(values["--max"]), id_list(args, "--active"), id_list(args, "--skip")
+
+
+def checker_info(plan_dir: Path) -> dict:
+    """Look for the checker file. Never run it or import it."""
+    plan = plan_dir.resolve()
+    root = next((p for p in plan.parents if (p / ".git").exists()), None)
+    if root is None and plan.parent.name == "plans":
+        root = plan.parent.parent
+    present = bool(root and (root / CHECKER).is_file())
+    target = plan.relative_to(root).as_posix() if root else str(plan)
+    if present:
+        note = "Not run by this preview. Run the command to check the plan."
+    else:
+        note = "Adoption gap: the checker is missing. The preview is still available."
+    return {"path": CHECKER, "present": present, "root": str(root) if root else None,
+            "command": f"python3 {CHECKER} {shlex.quote(target)}", "note": note}
+
+
+def cmd_explain(plan_dir: Path, args: list[str]) -> int:
+    try:
+        limit, active, skip = explain_args(args)
+        if not (plan_dir / "steps").is_dir():
+            raise ValueError(f"not a plan directory (no steps/): {plan_dir}")
+        steps = load(plan_dir)
+    except (OSError, ValueError) as err:
+        print(f"explain: {err}", file=sys.stderr)
+        return 2
+    rows = [{"id": sid, "file": steps[sid]["_file"], "status": steps[sid].get("status"),
+             "agent": agent_name(steps[sid]), "reason": reason, **details}
+            for sid, reason, details in decide(steps, limit, active, skip)]
+    print(json.dumps({
+        "schema": 1,
+        "max": limit,
+        "selected": [r["id"] for r in rows if r["reason"] == "selected"],
+        "active": active,
+        "unknown_active": [a for a in active if a not in steps],
+        "unknown_skip": [s for s in skip if s not in steps],
+        "steps": rows,
+        "checker": checker_info(plan_dir),
+        "model": MODEL_NOTE,
+    }, indent=2))
     return 0
 
 
@@ -242,6 +369,8 @@ def main(argv: list[str]) -> int:
     cmd, target = argv[0], Path(argv[1])
     if cmd == "ready":
         return cmd_ready(target, argv[2:])
+    if cmd == "explain":
+        return cmd_explain(target, argv[2:])
     if cmd == "summary":
         return cmd_summary(target)
     if cmd == "waiting":

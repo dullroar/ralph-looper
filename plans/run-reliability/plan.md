@@ -64,7 +64,7 @@ Run the same driver invocation after an interruption. Use the existing [routing 
 
 Use fake workers, fixed inputs and separate counters for worker launches, gate runs, merged steps and new findings. Compare the same fixture and job count against the starting runner and the integrated runner. The stale-contract case must save at least one worker launch. The audit case must add a useful step, preserve the closing gate and finish after restart. Historical reports give context. They cannot measure the change on future production plans.
 
-Keep runtime records outside Git. A legacy checkout can continue with a visible missing-checker diagnostic during adoption. It stays outstanding in fleet coverage. Preserve compatibility for ledgers without outcome records and worktrees from an earlier driver. A stale contract is about the assigned step and its eligibility. An unrelated sibling merge is routine. A worker may change a step file for its evidence, but it cannot authorize a change to its own gate or scope.
+A test that starts a driver must first remove inherited `AGENT_CMD_*` and `LOCAL_AGENT_CMD` variables. The loop’s launch environment can set them, and the driver passes its environment to each gate. Without this, a gate can start a real agent. Keep runtime records outside Git. A legacy checkout can continue with a visible missing-checker diagnostic during adoption. It stays outstanding in fleet coverage. Preserve compatibility for ledgers without outcome records and worktrees from an earlier driver. A stale contract is about the assigned step and its eligibility. An unrelated sibling merge is routine. A worker may change a step file for its evidence, but it cannot authorize a change to its own gate or scope.
 
 ## Risks and decisions
 
