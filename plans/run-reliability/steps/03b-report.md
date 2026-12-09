@@ -1,15 +1,15 @@
 ---
 id: 03b-report
-status: pending
+status: done
 depends_on: [03-attempt-results]
 touches:
   - lib/report.py
   - tests/test_report.py
 lane: none
 gate: python3 tests/test_report.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T02:06:46Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Measure first-attempt merges and show missing evidence
