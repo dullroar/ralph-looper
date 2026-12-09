@@ -1,6 +1,6 @@
 ---
 id: 10c-docker-seed
-status: pending
+status: done
 depends_on: [10b-ci-trigger-check]
 touches:
   - plans/run-reliability/fleet/render.py
@@ -10,9 +10,9 @@ touches:
   - plans/run-reliability/fleet/README.md
 lane: none
 gate: python3 plans/run-reliability/fleet/test_rollout.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T15:35:33Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Put the Docker facts into the child seed
