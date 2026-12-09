@@ -49,7 +49,6 @@ $Py = (Get-Command python -ErrorAction SilentlyContinue) ?? (Get-Command python3
 if (-not $Py) { Write-Error 'ralph-looper: python not found on PATH'; exit 2 }
 $Py = $Py.Source
 
-function Git { & git @args; }
 $RepoRoot = (& git -C $Repo rev-parse --show-toplevel).Trim()
 if ($LASTEXITCODE -ne 0) { exit 2 }
 $RepoName = Split-Path -Leaf $RepoRoot
@@ -204,7 +203,7 @@ function With-Lock([string]$path, [scriptblock]$body) {
 }
 
 function Get-StepFile([string]$root, [string]$sid) { Join-Path $root "plans/$Plan/steps/$sid.md" }
-function Get-Spent { $t = 0.0; if (Test-Path $Ledger) { foreach ($l in Get-Content $Ledger) { if ($l.Trim()) { $r = $l | ConvertFrom-Json; if ($r.cost_usd) { $t += [double]$r.cost_usd } } } }; '{0:N4}' -f $t }
+function Get-Spent { $t = 0.0; if (Test-Path $Ledger) { foreach ($l in Get-Content $Ledger) { if ($l.Trim()) { $r = $l | ConvertFrom-Json; if ($r.PSObject.Properties['cost_usd'] -and $r.cost_usd) { $t += [double]$r.cost_usd } } } }; $t.ToString('F4', [cultureinfo]::InvariantCulture) }
 function Read-Attempts([string]$sid) { $f = Join-Path $Work "attempts/$sid"; if (Test-Path $f) { [int](Get-Content $f -Raw) } else { 0 } }
 
 # ---- helpers for one step ----
@@ -219,7 +218,7 @@ function Invoke-Shell([string]$command, [string]$cwd, [string]$outFile, [int]$ti
 # Save the step file of commit $startRev to $spec. Returns $true on success.
 function Save-Spec([string]$startRev, [string]$rel, [string]$spec) {
     if (-not $startRev) { return $false }
-    $text = & git -C $RepoRoot show "${base}:$rel" 2>$null
+    $text = & git -C $RepoRoot show "${startRev}:$rel" 2>$null
     if ($LASTEXITCODE -ne 0) { return $false }
     Set-Content -Path $spec -Value $text
     return $true
