@@ -5,6 +5,8 @@
 #                           [-OnLimit wait|handoff] [-MaxIterations N]
 #        ./ralph-looper.ps1 -Repo PATH -Plan NAME -Status | -Pause | -Resume
 #        ./ralph-looper.ps1 -Capabilities   (print the supported features, one a line)
+#        ./ralph-looper.ps1 -Repo PATH -Plan NAME -Reconcile STEP -PlanHead SHA -Reason TEXT [-VerifyOnly]
+#        ./ralph-looper.ps1 -Repo PATH -Plan NAME -ReconcileStatus STEP   (read-only)
 #
 # A step can name its executor in front matter: `agent:` (claude, codex, copilot, local, script,
 # operator), `fallback:` and `run:` (for script steps). See docs/routing.md. The driver reads
@@ -18,8 +20,17 @@
 # AGENT_CMD_CODEX) replaces the command of one named agent. Both run with `pwsh -Command` and read
 # the prompt on stdin. The local agent: LOCAL_AGENT_CMD (a command and arguments, separated by
 # spaces) if set, else `local-coder-agent` on PATH. It gets the same arguments as claude.
-# Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked, 12 waiting for operator,
-#             75 usage limit (handoff).
+# A retained step worktree does not start again if the plan changed its contract (AMENDED STEP) or if
+# it is not eligible now (HELD STEP). See lib/resume_step.py.
+# Before a dispatch, the driver runs scripts/plan_preflight.py of the target, as committed on the plan
+# branch. A conflict or a checker error starts no worker (exit 11). See lib/target_preflight.py.
+# -Reconcile moves one stopped, clean step to an amendment that is committed on the plan branch. SHA is
+# the reviewed plan head. It starts no worker. The next run resumes the step. With -VerifyOnly it also
+# runs the gate, scope, secret and merge checks now. A failed check uses no attempt and the step stays
+# open. -ReconcileStatus shows the state, also after a conflict or an interruption.
+# Exit codes of -Reconcile: 0 done, 2 bad arguments, 3 a loop runs, 11 refused or a check failed.
+# Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked (also an amended or held step),
+#             12 waiting for operator, 75 usage limit (handoff).
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
@@ -30,7 +41,10 @@ param(
     [ValidateSet('wait', 'handoff')][string]$OnLimit = 'wait',
     [int]$MaxIterations = 1000,
     [switch]$Status, [switch]$Pause, [switch]$Resume, [switch]$Capabilities,
-    [string]$Worker = ''    # internal: run one step in this process
+    [string]$Reconcile = '', [string]$PlanHead = '', [string]$Reason = '', [switch]$VerifyOnly,
+    [string]$ReconcileStatus = '',
+    [string]$Worker = '',   # internal: run one step in this process
+    [string]$Checked = ''   # internal: the plan commit that passed the preflight
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -40,6 +54,7 @@ if ($Capabilities) {
     exit 0
 }
 if (-not $Plan) { Write-Error 'ralph-looper: -Plan is required'; exit 2 }
+if ($VerifyOnly -and -not $Reconcile) { [Console]::Error.WriteLine('ralph-looper: -VerifyOnly needs -Reconcile'); exit 2 }
 if ($Agent -notin 'claude', 'codex', 'copilot', 'local') { Write-Error "ralph-looper: unknown -Agent '$Agent'"; exit 2 }
 
 $Here = Split-Path -Parent $PSCommandPath
@@ -49,7 +64,6 @@ $Py = (Get-Command python -ErrorAction SilentlyContinue) ?? (Get-Command python3
 if (-not $Py) { Write-Error 'ralph-looper: python not found on PATH'; exit 2 }
 $Py = $Py.Source
 
-function Git { & git @args; }
 $RepoRoot = (& git -C $Repo rev-parse --show-toplevel).Trim()
 if ($LASTEXITCODE -ne 0) { exit 2 }
 $RepoName = Split-Path -Leaf $RepoRoot
@@ -96,8 +110,13 @@ if ($Status) {
     exit 0
 }
 
-$StepTimeoutMin = [int](Get-Cfg 'step_timeout_minutes' '45')
-$GateTimeoutMin = [int](Get-Cfg 'gate_timeout_minutes' '15')
+if ($ReconcileStatus) {
+    & $Py -I (Join-Path $Here 'lib/resume_step.py') --inspect $RepoRoot $Plan $Work $ReconcileStatus
+    exit $LASTEXITCODE
+}
+
+$StepTimeoutMin = [double](Get-Cfg 'step_timeout_minutes' '45')
+$GateTimeoutMin = [double](Get-Cfg 'gate_timeout_minutes' '15')
 $MaxAttempts = [int](Get-Cfg 'max_attempts' '3')
 $MaxUsd = [double](Get-Cfg 'max_usd' '0')
 $MaxStepUsd = Get-Cfg 'max_step_usd' '6'
@@ -170,7 +189,8 @@ function Get-AgentSpec([string]$agent, [string]$model, [string]$effort, [string]
 }
 
 # ---- run a process with stdin text, output files and a timeout. Returns the exit code (124 = timeout). ----
-function Invoke-Timed([string]$exe, [string[]]$argList, [string]$cwd, [string]$stdin, [string]$outFile, [string]$errFile, [int]$timeoutMin) {
+$script:TimedOut = $false   # set by Invoke-Timed: did the last process reach its timeout?
+function Invoke-Timed([string]$exe, [string[]]$argList, [string]$cwd, [string]$stdin, [string]$outFile, [string]$errFile, [double]$timeoutMin) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $cmd = Get-Command $exe -ErrorAction SilentlyContinue
     $psi.FileName = if ($cmd) { $cmd.Source } else { $exe }
@@ -183,7 +203,8 @@ function Invoke-Timed([string]$exe, [string[]]$argList, [string]$cwd, [string]$s
     if ($stdin) { $p.StandardInput.Write($stdin) }
     $p.StandardInput.Close()
     $rc = 0
-    if (-not $p.WaitForExit($timeoutMin * 60000)) { $p.Kill($true); $p.WaitForExit(); $rc = 124 } else { $rc = $p.ExitCode }
+    $script:TimedOut = $false
+    if (-not $p.WaitForExit([int]($timeoutMin * 60000))) { $p.Kill($true); $p.WaitForExit(); $rc = 124; $script:TimedOut = $true } else { $rc = $p.ExitCode }
     [System.IO.File]::WriteAllText($outFile, $o.GetAwaiter().GetResult())
     [System.IO.File]::WriteAllText($errFile, $e.GetAwaiter().GetResult())
     return $rc
@@ -204,14 +225,14 @@ function With-Lock([string]$path, [scriptblock]$body) {
 }
 
 function Get-StepFile([string]$root, [string]$sid) { Join-Path $root "plans/$Plan/steps/$sid.md" }
-function Get-Spent { $t = 0.0; if (Test-Path $Ledger) { foreach ($l in Get-Content $Ledger) { if ($l.Trim()) { $r = $l | ConvertFrom-Json; if ($r.cost_usd) { $t += [double]$r.cost_usd } } } }; '{0:N4}' -f $t }
+function Get-Spent { $t = 0.0; if (Test-Path $Ledger) { foreach ($l in Get-Content $Ledger) { if ($l.Trim()) { $r = $l | ConvertFrom-Json; if ($r.PSObject.Properties['cost_usd'] -and $r.cost_usd) { $t += [double]$r.cost_usd } } } }; $t.ToString('F4', [cultureinfo]::InvariantCulture) }
 function Read-Attempts([string]$sid) { $f = Join-Path $Work "attempts/$sid"; if (Test-Path $f) { [int](Get-Content $f -Raw) } else { 0 } }
 
 # ---- helpers for one step ----
 function Get-StepRel([string]$sid) { "plans/$Plan/steps/$sid.md" }
 
 # Run a gate or a `run:` command with the gate shell. Returns the exit code (124 = timeout).
-function Invoke-Shell([string]$command, [string]$cwd, [string]$outFile, [int]$timeoutMin) {
+function Invoke-Shell([string]$command, [string]$cwd, [string]$outFile, [double]$timeoutMin) {
     $gargs = if ($GateShell -eq 'bash') { @('bash', '-c', $command) } else { @('pwsh', '-NoProfile', '-Command', $command) }
     return Invoke-Timed $gargs[0] $gargs[1..($gargs.Count - 1)] $cwd '' $outFile "$outFile.err" $timeoutMin
 }
@@ -219,7 +240,7 @@ function Invoke-Shell([string]$command, [string]$cwd, [string]$outFile, [int]$ti
 # Save the step file of commit $startRev to $spec. Returns $true on success.
 function Save-Spec([string]$startRev, [string]$rel, [string]$spec) {
     if (-not $startRev) { return $false }
-    $text = & git -C $RepoRoot show "${base}:$rel" 2>$null
+    $text = & git -C $RepoRoot show "${startRev}:$rel" 2>$null
     if ($LASTEXITCODE -ne 0) { return $false }
     Set-Content -Path $spec -Value $text
     return $true
@@ -240,17 +261,68 @@ function Remove-StepWorktree([string]$sid) {
     Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "base/$sid")
 }
 
-function Write-ScriptLedger([string]$sid, [int]$rc, [int]$secs, [string]$tier, [int]$attempt) {
+# ---- attempt records. $a holds the facts of one attempt. A fact that is $null stays unknown. ----
+function New-Attempt([string]$sid, [string]$route, [int]$attempts) {
+    return @{ Sid = $sid; Route = $route; Number = $attempts + 1; Id = ''; Launched = $false; Clock = [System.Diagnostics.Stopwatch]::StartNew()
+        WorkerExit = $null; WorkerTimeout = $false; Gate = 'none'; GateExit = $null; GateTimeout = $false; ChangedKeys = ''; MergedHead = '' }
+}
+# Write the start record. Call it just before a worker starts.
+function Write-Start([hashtable]$a) {
+    $a.Launched = $true
+    $a.Id = "$(& $Py -I $Usage --record start --ledger $Ledger --step $a.Sid --route $a.Route --attempt $a.Number 2>$null)".Trim()
+}
+function Write-Outcome([hashtable]$a, [string]$stage, [string]$disposition) {
+    $list = @('--record', 'outcome', '--ledger', $Ledger, '--step', $a.Sid, '--route', $a.Route, '--attempt', $a.Number,
+        '--launched', "$($a.Launched)".ToLowerInvariant(), '--stage', $stage, '--disposition', $disposition, '--gate', $a.Gate,
+        '--elapsed', [int][Math]::Floor($a.Clock.Elapsed.TotalSeconds))
+    if ($a.Id) { $list += @('--attempt-id', $a.Id) }
+    if ($null -ne $a.WorkerExit) { $list += @('--worker-exit', $a.WorkerExit, '--worker-timeout', "$($a.WorkerTimeout)".ToLowerInvariant()) }
+    if ($null -ne $a.GateExit) { $list += @('--gate-exit', $a.GateExit, '--gate-timeout', "$($a.GateTimeout)".ToLowerInvariant()) }
+    if ($a.ChangedKeys) { $list += @('--changed-keys', $a.ChangedKeys) }
+    if ($a.MergedHead) { $list += @('--merged-head', $a.MergedHead) }
+    & $Py -I $Usage @list *> $null
+}
+# Run the gate in $cwd. Sets Gate, GateExit and GateTimeout. Returns $true if it passed.
+function Test-Gate([hashtable]$a, [string]$gate, [string]$cwd) {
+    $a.Gate = 'fail'
+    if (-not $gate) { return $false }
+    $log = Join-Path $Work "logs/gate-$($a.Sid).out"
+    $a.GateExit = Invoke-Shell $gate $cwd $log $GateTimeoutMin
+    $a.GateTimeout = $script:TimedOut
+    # As the bash driver does, keep all gate output in the log that the failure message names.
+    [System.IO.File]::AppendAllText($log, [System.IO.File]::ReadAllText("$log.err"))
+    Remove-Item -Force "$log.err"
+    if ($a.GateExit -ne 0) { return $false }
+    $a.Gate = 'pass'
+    return $true
+}
+# After Merge-Step. Record a merge only if Git shows new work on the plan branch.
+function Write-Merge([hashtable]$a, [string]$head, [string]$startRev) {
+    $confirmed = $false
+    if ($head -and $head -ne $startRev) {
+        git -C $RepoRoot merge-base --is-ancestor $head "refs/heads/$Branch" 2>$null
+        $confirmed = ($LASTEXITCODE -eq 0)
+    }
+    if ($confirmed) { $a.MergedHead = $head; Write-Outcome $a 'merge' 'merged' } else { Write-Outcome $a 'merge' 'unconfirmed' }
+}
+
+function Write-ScriptLedger([string]$sid, [int]$rc, [int]$secs, [string]$tier, [int]$attempt, [string]$attemptId) {
     $rec = [ordered]@{ ts = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); step = $sid; agent = 'script'; route = 'script'; attempt = $attempt; gate = 'none'
         exit_code = $rc; seconds = $secs; tier = $tier; model_requested = ''; effort_requested = ''
         cost_usd = 0.0; cost_est_usd = 0.0; ai_credits = 0; tok_fresh_in = 0; tok_cache_read = 0
         tok_cache_write = 0; tok_out = 0; tok_reasoning = 0; api_calls = 0; model_reported = ''
         models_all = @(); model_mismatch = $false; usage_limited = $false }
+    if ($attemptId) { $rec.attempt_id = $attemptId }
     Add-Content -Path $Ledger -Value ($rec | ConvertTo-Json -Compress)
 }
 
 # Count a failed attempt. Block the step after MaxAttempts.
 function Register-Failure([string]$sid, [int]$attempts, [System.Collections.Generic.List[string]]$buf, [string]$message) {
+    if ($VerifyOnly) {   # no worker ran: no attempt, and the step stays open
+        Set-Content (Join-Path $Work "results/$sid") 'fail'
+        $buf.Add("result: $message (verify only: no attempt used)")
+        return
+    }
     Set-Content (Join-Path $Work "attempts/$sid") ($attempts + 1); Set-Content (Join-Path $Work "results/$sid") 'fail'
     $buf.Add("result: $message")
     if (($attempts + 1) -ge $MaxAttempts) {
@@ -265,31 +337,34 @@ function Register-Failure([string]$sid, [int]$attempts, [System.Collections.Gene
 function Invoke-Operator([string]$sid) {
     $swt = Join-Path $WT $sid; $br = "step/$Plan/$sid"; $rel = Get-StepRel $sid
     $res = Join-Path $Work "results/$sid"; $spec = Join-Path $Work "spec/$sid.md"
+    $a = New-Attempt $sid 'operator' (Read-Attempts $sid)
     if (Test-Path $swt) { Remove-StepWorktree $sid }
-    $startRev = (git -C $RepoRoot rev-parse $Branch).Trim()
-    if (-not (Save-Spec $startRev $rel $spec)) { Set-Content $res 'fail'; "result: $sid has no step file on $Branch"; return }
+    $startRev = if ($Checked) { $Checked } else { (git -C $RepoRoot rev-parse $Branch).Trim() }
+    if (-not (Save-Spec $startRev $rel $spec)) { Write-Outcome $a 'setup' 'failed'; Set-Content $res 'fail'; "result: $sid has no step file on $Branch"; return }
     $gate = Get-Field $spec 'gate'
     git -C $RepoRoot worktree add -q -B $br $swt $startRev
-    if ($LASTEXITCODE -ne 0) { Set-Content $res 'fail'; return }
+    if ($LASTEXITCODE -ne 0) { Write-Outcome $a 'setup' 'failed'; Set-Content $res 'fail'; return }
     Set-Content (Join-Path $Work "base/$sid") $startRev
     "checking operator step $sid"
-    $ok = $false
-    if ($gate) { $ok = ((Invoke-Shell $gate $swt (Join-Path $Work "logs/gate-$sid.out") $GateTimeoutMin) -eq 0) }
-    if ($ok) {
+    if (Test-Gate $a $gate $swt) {
         $sfile = Join-Path $swt $rel
         Invoke-Pick set $sfile status done
         Invoke-Pick set $sfile claimed_by operator
         Invoke-Pick set $sfile claimed_at (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         Invoke-Pick set $sfile evidence "gate passed $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')) (operator step, driver-verified)"
         git -C $swt add -- $rel; git -C $swt commit -q -m "plan($Plan): $sid done (operator)"
+        $head = "$(git -C $swt rev-parse HEAD)".Trim()
         if (Merge-Step $sid $br) {
+            Write-Merge $a $head $startRev
             Remove-StepWorktree $sid; Set-Content $res 'done'
             "result: $sid done (operator gate passed, merged into $Branch)"
         } else {
+            Write-Outcome $a 'merge' 'failed'
             Remove-StepWorktree $sid; Set-Content $res 'wait'
             "result: $sid MERGE CONFLICT (see logs/merge.err)"
         }
     } else {
+        Write-Outcome $a 'operator' 'wait'
         Remove-StepWorktree $sid; Set-Content $res 'wait'
         "waiting for operator: $sid (see plans/$Plan/steps/$sid.md)"
     }
@@ -309,17 +384,25 @@ function Invoke-Step([string]$sid) {
         $bf = Join-Path $Work "base/$sid"
         $startRev = if (Test-Path $bf) { (Get-Content $bf -Raw).Trim() } else { '' }
         if (-not $startRev) { $startRev = "$(git -C $RepoRoot merge-base $br $Branch 2>$null)".Trim() }
-    } else { $startRev = (git -C $RepoRoot rev-parse $Branch).Trim() }
-    if (-not (Save-Spec $startRev $rel $spec)) { Set-Content $res 'fail'; "result: $sid has no step file at the plan commit $startRev"; return }
+    } else { $startRev = if ($Checked) { $Checked } else { (git -C $RepoRoot rev-parse $Branch).Trim() } }
+    $a = New-Attempt $sid $Agent $attempts
+    if (-not (Save-Spec $startRev $rel $spec)) { Write-Outcome $a 'setup' 'failed'; Set-Content $res 'fail'; "result: $sid has no step file at the plan commit $startRev"; return }
+    if ($VerifyOnly) {   # reconciled work: the checks only, no worker
+        $exe = 'reconcile'; $model = 'no-worker'; $rc = 'none'; $a.Route = $exe
+        $sfile = Join-Path $swt $rel
+        $buf.Add("verifying step $sid (reconciled work, no worker)")
+        Invoke-Verify; return
+    }
     $fmAgent = Get-Field $spec 'agent'; $fallback = Get-Field $spec 'fallback'
     $exe = if ($fmAgent) { $fmAgent } else { $Agent }
     if ($fallback -and ($attempts -ge 1 -or -not (Test-CanRun $exe))) { $exe = $fallback }
-    if (-not (Test-CanRun $exe)) { Set-Content $res 'unavailable'; "waiting: agent $exe not available (step $sid not started)"; return }
+    $a.Route = $exe
+    if (-not (Test-CanRun $exe)) { Write-Outcome $a 'route' 'unavailable'; Set-Content $res 'unavailable'; "waiting: agent $exe not available (step $sid not started)"; return }
     if ($exe -eq 'operator') { Invoke-Operator $sid; return }
 
     if (-not (Test-Path $swt)) {
         git -C $RepoRoot worktree add -q -B $br $swt $startRev
-        if ($LASTEXITCODE -ne 0) { Set-Content $res 'fail'; return }
+        if ($LASTEXITCODE -ne 0) { Write-Outcome $a 'setup' 'failed'; Set-Content $res 'fail'; return }
         Set-Content (Join-Path $Work "base/$sid") $startRev
         $buf.Add("starting step $sid (new worktree)")
     } else { $buf.Add("resuming step $sid (worktree exists: previous run stopped)") }
@@ -339,44 +422,57 @@ function Invoke-Step([string]$sid) {
     if ($exe -eq 'script') {
         # ---- script step: a deterministic command. No model call. ----
         $runCmd = Get-Field $spec 'run'
-        if ($runCmd) { $rc = Invoke-Shell $runCmd $swt $out $StepTimeoutMin }
+        Write-Start $a
+        if ($runCmd) { $rc = Invoke-Shell $runCmd $swt $out $StepTimeoutMin; $a.WorkerTimeout = $script:TimedOut }
         else { Set-Content "$out.err" 'script step has no run: command'; $rc = 2 }
+        $a.WorkerExit = $rc
         $secs = [int]((Get-Date) - $t0).TotalSeconds
-        Write-ScriptLedger $sid $rc $secs $tier ($attempts + 1)
+        Write-ScriptLedger $sid $rc $secs $tier ($attempts + 1) $a.Id
         $buf.Add("--- usage: step=$sid agent=script ---"); $buf.Add("time: ${secs}s  exit_code: $rc"); $buf.Add('cost: usd=0 (no model)')
     } else {
         $promptText = (Get-Content (Join-Path $Here 'lib/PROMPT.md') -Raw).Replace('{{PLAN}}', $Plan).Replace('{{STEP}}', $sid)
         Set-Content -Path (Join-Path $Work "logs/prompt-$sid.md") -Value $promptText
         $override = Get-Override $exe
+        Write-Start $a
         if ($override) { $rc = Invoke-Timed 'pwsh' @('-NoProfile', '-Command', $override) $swt $promptText $out "$out.err" $StepTimeoutMin }
         else {
             $spec2 = Get-AgentSpec $exe $model $effort $promptText
             $rc = Invoke-Timed $spec2.Exe $spec2.Args $swt $(if ($spec2.Stdin) { $promptText } else { '' }) $out "$out.err" $StepTimeoutMin
         }
+        $a.WorkerExit = $rc; $a.WorkerTimeout = $script:TimedOut
         $secs = [int]((Get-Date) - $t0).TotalSeconds
-        $ublock = & $Py -I $Usage --agent $exe --out $out --ledger $Ledger --rc $rc --seconds $secs --step $sid --tier $tier --model $model --effort $effort --route $exe --attempt ($attempts + 1) --head-before $headBefore --cwd $swt
+        $ublock = & $Py -I $Usage --agent $exe --out $out --ledger $Ledger --rc $rc --seconds $secs --step $sid --tier $tier --model $model --effort $effort --route $exe --attempt ($attempts + 1) --head-before $headBefore --cwd $swt --attempt-id "$($a.Id)"
         $buf.Add(($ublock -join "`n"))
-        if ($ublock -match '(?m)^outcome: limit') { Set-Content $res 'limit'; $buf -join "`n"; return }
+        if ($ublock -match '(?m)^outcome: limit') { Write-Outcome $a 'executor' 'limit'; Set-Content $res 'limit'; $buf -join "`n"; return }
     }
 
-    # ---- verify: the driver checks the scope and runs the gate itself. It does not trust the agent. ----
+    Invoke-Verify
+}
+
+# ---- verify: the driver checks the scope and runs the gate itself. It does not trust the agent. ----
+# Invoke-Verify reads the variables of Invoke-Step.
+function Invoke-Verify {
     $changed = @(Invoke-Pick same $spec $sfile)
     if ($LASTEXITCODE -ne 0) {
+        $a.ChangedKeys = @($changed | Where-Object { $_ }) -join ','
+        Write-Outcome $a 'contract' 'failed'
         Register-Failure $sid $attempts $buf "$sid changed its own gate or scope (keys: $(($changed | Where-Object { $_ }) -join ', '))"
         $buf -join "`n"; return
     }
     $gate = Get-Field $spec 'gate'
-    $gateOk = $false
-    if ($gate) { $gateOk = ((Invoke-Shell $gate $swt (Join-Path $Work "logs/gate-$sid.out") $GateTimeoutMin) -eq 0) }
-    & $Py -I $Usage --record-gate $(if ($gateOk) { 'pass' } else { 'fail' }) --ledger $Ledger --step $sid --route $exe --attempt ($attempts + 1) *> $null
+    $gateOk = Test-Gate $a $gate $swt
+    if (-not $VerifyOnly) { & $Py -I $Usage --record-gate $a.Gate --ledger $Ledger --step $sid --route $exe --attempt ($attempts + 1) --attempt-id "$($a.Id)" *> $null }
     if (-not $gateOk) {
-        Register-Failure $sid $attempts $buf "$sid gate FAILED (rc=$rc, attempt $($attempts + 1)/$MaxAttempts; see logs/gate-$sid.out)"
+        Write-Outcome $a 'gate' 'failed'
+        $how = if ($a.GateTimeout) { 'timeout' } elseif ($null -ne $a.GateExit) { "exit $($a.GateExit)" } else { 'exit none' }
+        Register-Failure $sid $attempts $buf "$sid gate FAILED (gate $how, worker exit $rc, attempt $($attempts + 1)/$MaxAttempts; see logs/gate-$sid.out)"
         $buf -join "`n"; return
     }
     $scopeErr = Join-Path $Work "logs/scope-$sid.out"
     $allowed = @(& $Py -I $Pick scope $swt $startRev $spec $rel 2> $scopeErr)
     if ($LASTEXITCODE -ne 0) {
         $bad = @(Get-Content $scopeErr | ForEach-Object { $_ -replace '^outside touches: ', '' }) -join ' '
+        Write-Outcome $a 'scope' 'failed'
         Register-Failure $sid $attempts $buf "$sid changed files outside touches: $bad"
         $buf -join "`n"; return
     }
@@ -399,16 +495,21 @@ function Invoke-Step([string]$sid) {
     if ($guardRc -eq 0) { & $Py -I $guard --root $swt --range "$startRev..HEAD" *>> $guardOut; $guardRc = $LASTEXITCODE }
     if ($guardRc -ne 0) {
         git -C $swt reset -q --hard $startRev; git -C $swt clean -qfd
+        Write-Outcome $a 'secret-guard' 'failed'
         Register-Failure $sid $attempts $buf "$sid secret guard FAILED (see logs/secret-guard-$sid.out)"
         $buf -join "`n"; return
     }
     git -C $swt commit -q -m "plan($Plan): $sid done"
+    $head = "$(git -C $swt rev-parse HEAD)".Trim()
     if (Merge-Step $sid $br) {
+        Write-Merge $a $head $startRev
         Remove-StepWorktree $sid
         Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "attempts/$sid")
         Set-Content $res 'done'; $buf.Add("result: $sid done (gate passed, merged into $Branch)")
     } else {
-        Set-Content (Join-Path $Work "attempts/$sid") ($attempts + 1); Set-Content $res 'fail'
+        Write-Outcome $a 'merge' 'failed'
+        if (-not $VerifyOnly) { Set-Content (Join-Path $Work "attempts/$sid") ($attempts + 1) }
+        Set-Content $res 'fail'
         $buf.Add("result: $sid MERGE CONFLICT (see logs/merge.err); worktree kept")
     }
     $buf -join "`n"
@@ -418,37 +519,85 @@ if ($Worker) { Invoke-Step $Worker; exit 0 }
 
 # ---- single instance: the lock handle is not inherited by child processes ----
 $LockHandle = Lock-File (Join-Path $Work '.lock') 0
-if (-not $LockHandle) { Write-Error "ralph-looper: another loop runs for $RepoName/$Plan (lock held)."; exit 3 }
+if (-not $LockHandle) { [Console]::Error.WriteLine("ralph-looper: another loop runs for $RepoName/$Plan (lock held)."); exit 3 }
+
+# ---- reconcile one step with a committed amendment (the driver lock is held) ----
+if ($Reconcile) {
+    $lines = @(& $Py -I (Join-Path $Here 'lib/resume_step.py') --reconcile $RepoRoot $Plan $Work $Reconcile --plan-head $PlanHead --reason $Reason)
+    $code = $LASTEXITCODE
+    Say-Block ($lines -join "`n")
+    if ($code -eq 4) { $code = 0 }
+    elseif ($code -eq 0 -and -not $VerifyOnly) { Say "run the loop again to resume $Reconcile" }
+    elseif ($code -eq 0) {
+        $rf = Join-Path $Work "results/$Reconcile"
+        Remove-Item -Force -ErrorAction SilentlyContinue $rf
+        Say-Block (@(Invoke-Step $Reconcile) -join "`n")
+        if (-not (Test-Path $rf) -or (Get-Content $rf -Raw).Trim() -ne 'done') { $code = 11 }
+    }
+    $LockHandle.Dispose()
+    exit $code
+}
 
 Say "start: repo=$RepoName plan=$Plan agent=$Agent jobs=$Jobs work=$Work"
 $iter = 0; $stall = 0; $result = 0
 $skip = @(); $waitingOps = @()   # steps not to start again in this run: operator steps that wait, agents not available
+$notes = @(); $amended = @(); $said = @()   # retained steps that must not start (checked again in each batch)
+$session = "$PID-$([DateTime]::UtcNow.Ticks)"   # a new process checks the plan again
 while ($true) {
     if (Test-Path (Join-Path $Work 'PAUSE')) { Say 'PAUSE found. Run -Resume.'; $result = 10; break }
     if (Test-Path (Join-Path $Work 'STOP')) { Say 'STOP found.'; $result = 10; break }
     if ($iter -ge $MaxIterations) { Say 'iteration budget reached'; $result = 10; break }
     if ($MaxUsd -gt 0 -and [double](Get-Spent) -ge $MaxUsd) { Say "cost cap reached (`$$MaxUsd)"; $result = 10; break }
 
+    # The checker of the target, from the plan commit, runs before any dispatch. See lib/target_preflight.py.
+    $checkedRev = "$(git -C $RepoRoot rev-parse "refs/heads/$Branch")".Trim()
+    $report = @(& $Py -I (Join-Path $Here 'lib/target_preflight.py') $RepoRoot $Plan $Work $checkedRev $session $GateTimeoutMin.ToString([cultureinfo]::InvariantCulture))
+    $preflightRc = $LASTEXITCODE
+    if ($report.Count -gt 0) { Say-Block ($report -join "`n") }
+    if ($preflightRc -ne 0) { Say "PREFLIGHT FAILED: no worker started. Correct the plan or the checker on $Branch, then run again."; $result = 11; break }
+    $tree = Join-Path $Work 'preflight/tree'
+    $pickDir = if (Test-Path $tree) { Join-Path $tree "plans/$Plan" } else { $PlanDir }
+
     # steps whose worktree exists and that are not done on the plan branch: resume first
-    $active = @()
-    foreach ($d in Get-ChildItem -Directory $WT) {
+    $retained = @()
+    foreach ($d in Get-ChildItem -Directory $WT | Sort-Object Name) {
         if ($d.Name -eq '_plan') { continue }
         $st = Get-Field (Get-StepFile $PWT $d.Name) 'status'
         if ($st -eq 'done') { git -C $RepoRoot worktree remove --force $d.FullName; git -C $RepoRoot branch -q -D "step/$Plan/$($d.Name)" 2>$null; continue }
         if ($st -eq 'blocked') { continue }
         if ($d.Name -in $skip) { continue }
-        $active += $d.Name
+        $retained += $d.Name
+    }
+    # A retained step starts again only with an unchanged contract and if it is still eligible.
+    # A step that does not start uses no slot and no attempt, and the picker must not select it.
+    $active = @(); $notes = @(); $amended = @(); $passed = @()
+    if ($retained.Count -gt 0) {
+        $verdicts = @(& $Py -I (Join-Path $Here 'lib/resume_step.py') $RepoRoot $Plan $Work @retained)
+        if ($LASTEXITCODE -ne 0) { Say 'cannot check the retained steps; no worker started'; $result = 11; break }
+        foreach ($line in $verdicts) {
+            if (-not $line) { continue }
+            $verdict, $sid, $note = $line -split "`t", 3
+            if ($verdict -eq 'resume') { $active += $sid; continue }
+            $passed += $sid
+            if ($verdict -eq 'defer') { continue }
+            if ($verdict -eq 'amended') { $note = "AMENDED STEP ${sid}: $note"; $amended += $sid } else { $note = "HELD STEP ${sid}: $note" }
+            $notes += $note
+            if ($note -notin $said) { Say $note; $said += $note }
+        }
     }
     $active = @($active | Select-Object -First $Jobs)
     $batch = @($active)
     if ($batch.Count -lt $Jobs) {
-        foreach ($line in @(Invoke-Pick ready $PlanDir --max $Jobs --active ($active -join ',') --skip ($skip -join ','))) {
+        foreach ($line in @(Invoke-Pick ready $pickDir --max $Jobs --active ($active -join ',') --skip ((@($skip) + @($passed)) -join ','))) {
             if ($line) { $batch += ($line | ConvertFrom-Json).id }
         }
     }
+    # The plan branch moved during selection: check and select again.
+    if ("$(git -C $RepoRoot rev-parse "refs/heads/$Branch")".Trim() -ne $checkedRev) { continue }
     if ($batch.Count -eq 0) {
-        $summary = Invoke-Pick summary $PlanDir; $code = $LASTEXITCODE
+        $summary = Invoke-Pick summary $pickDir; $code = $LASTEXITCODE
         Say "no step to run: $summary"
+        if ($code -ne 0 -and $amended.Count -gt 0) { Say "WAITING FOR AMENDMENT RECONCILIATION: $($amended -join ' ') (not an operator gate)" }
         if ($code -eq 0) { Say 'ALL STEPS DONE'; $result = 0 }
         elseif ($waitingOps.Count -gt 0 -or $code -eq 12) { Say "WAITING FOR OPERATOR: $($waitingOps -join ' ') (do the action, then run again)"; $result = 12 }
         else { Say 'BLOCKED or waiting'; $result = 11 }
@@ -462,7 +611,7 @@ while ($true) {
         $logf = Join-Path $Work "logs/worker-$sid.out"
         Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "results/$sid")
         $procs[$sid] = Start-Process -FilePath 'pwsh' -PassThru -NoNewWindow -RedirectStandardOutput $logf -ArgumentList @(
-            '-NoProfile', '-File', "`"$PSCommandPath`"", '-Repo', "`"$RepoRoot`"", '-Plan', $Plan, '-Agent', $Agent, '-Jobs', $Jobs, '-Worker', $sid)
+            '-NoProfile', '-File', "`"$PSCommandPath`"", '-Repo', "`"$RepoRoot`"", '-Plan', $Plan, '-Agent', $Agent, '-Jobs', $Jobs, '-Worker', $sid, '-Checked', $checkedRev)
     }
     foreach ($sid in $batch) { $procs[$sid].WaitForExit() }
     $limited = $false; $progressed = $false
@@ -488,6 +637,7 @@ while ($true) {
     if ($stall -ge 6) { Say "stall breaker: $stall batches without progress"; $result = 11; break }
     Start-Sleep -Seconds 1
 }
+foreach ($note in $notes) { Say $note }   # repeat at exit: revisions and next action
 Say "finished (exit $result). spent `$$(Get-Spent). log: $(Join-Path $Work 'driver.out')"
 $LockHandle.Dispose()
 exit $result
