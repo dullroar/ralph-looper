@@ -1,15 +1,15 @@
 ---
 id: 01-planner-guide
-status: pending
+status: done
 depends_on: []
 touches:
   - docs/planning.md
   - docs/examples/parallel-plan
 lane: none
 gate: test -s docs/planning.md && python3 lib/pick_step.py ready docs/examples/parallel-plan --max 2 | python3 -c "import json,sys; assert [json.loads(x)['id'] for x in sys.stdin] == ['01-api','02-web']" && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T01:51:13Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Write the plan author’s guide
