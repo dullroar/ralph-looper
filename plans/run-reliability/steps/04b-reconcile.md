@@ -30,6 +30,30 @@ Test a previously old-format worktree, changed scope, new unsatisfied dependency
 
 The gate passes. Record commands, observed results and revision.
 
+## Evidence
+
+Revision `594e5f6`. The parts of the gate ran as separate commands on Linux with `pwsh` installed.
+
+| Command | Result |
+| --- | --- |
+| `python3 tests/test_resume_amendment.py` | 46 tests, OK, none skipped (Bash and PowerShell) |
+| `bash tests/run.sh` | PASS |
+| `bash tests/run-pwsh.sh` | PASS (PowerShell) |
+| `python3 scripts/check_context.py` | All checks ok |
+
+Operation:
+
+- `ralph-looper --repo PATH --plan NAME --reconcile STEP --plan-head SHA --reason TEXT [--verify-only]`
+- `ralph-looper.ps1 -Repo PATH -Plan NAME -Reconcile STEP -PlanHead SHA -Reason TEXT [-VerifyOnly]`
+- Inspect the state with `--reconcile-status STEP` or `-ReconcileStatus STEP`.
+
+Notes for the next steps (for example the runbook in step 05):
+
+- Reconciliation gives no new retry allowance. The attempt counter stays. A step that was blocked gets one more worker attempt, then it is blocked again if it fails.
+- A fanout child plan can reconcile only after `fanout.py amend` recorded each commit that changed the step contract.
+- The interruption test builds the stopped state by hand. It does not kill the process.
+- `ralph-looper.ps1` returned exit 1, not 3, when the lock was held. This step fixed that line. Other `Write-Error` lines with `exit 2` in that file probably have the same fault. This step did not change or test them.
+
 ## Resume notes
 
 (none)
