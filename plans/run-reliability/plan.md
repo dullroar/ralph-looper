@@ -34,7 +34,8 @@ An orchestrator acting within the approved goal can add or split repair steps, a
 | [06-replay](steps/06-replay.md) | Independent integrated replay, parity and before/after evidence | 05 |
 | [06b-gate-log-parity](steps/06b-gate-log-parity.md) | Follow-up: the PowerShell driver keeps gate stderr in the named gate log (added by the orchestrator) | 06 |
 | [07-prepare-rollout](steps/07-prepare-rollout.md) | Reconcile the owner inventory, pin the template, and prepare child seeds and verification | 06 |
-| [08-pilot](steps/08-pilot.md) | Run and publish the pilot children and verify their default branches | 07 |
+| [07b-owner-pilot-change](steps/07b-owner-pilot-change.md) | Repair: owner decisions for an active-plan target and a third pilot target (added by the orchestrator) | 07 |
+| [08-pilot](steps/08-pilot.md) | Run and publish the pilot children and verify their default branches | 07b |
 | [09-pilot-lessons](steps/09-pilot-lessons.md) | Apply what the pilot found and assign every remaining target | 08 |
 | [10-fleet](steps/10-fleet.md) | Run, verify and publish the remaining child loops in bounded waves | 09 |
 | [11-coverage](steps/11-coverage.md) | Prove checker and runner coverage against the complete owner inventory | 10 |
