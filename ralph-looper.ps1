@@ -18,8 +18,10 @@
 # AGENT_CMD_CODEX) replaces the command of one named agent. Both run with `pwsh -Command` and read
 # the prompt on stdin. The local agent: LOCAL_AGENT_CMD (a command and arguments, separated by
 # spaces) if set, else `local-coder-agent` on PATH. It gets the same arguments as claude.
-# Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked, 12 waiting for operator,
-#             75 usage limit (handoff).
+# A retained step worktree does not start again if the plan changed its contract (AMENDED STEP) or if
+# it is not eligible now (HELD STEP). See lib/resume_step.py.
+# Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked (also an amended or held step),
+#             12 waiting for operator, 75 usage limit (handoff).
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
@@ -483,6 +485,7 @@ if (-not $LockHandle) { Write-Error "ralph-looper: another loop runs for $RepoNa
 Say "start: repo=$RepoName plan=$Plan agent=$Agent jobs=$Jobs work=$Work"
 $iter = 0; $stall = 0; $result = 0
 $skip = @(); $waitingOps = @()   # steps not to start again in this run: operator steps that wait, agents not available
+$notes = @(); $amended = @(); $said = @()   # retained steps that must not start (checked again in each batch)
 while ($true) {
     if (Test-Path (Join-Path $Work 'PAUSE')) { Say 'PAUSE found. Run -Resume.'; $result = 10; break }
     if (Test-Path (Join-Path $Work 'STOP')) { Say 'STOP found.'; $result = 10; break }
@@ -490,25 +493,43 @@ while ($true) {
     if ($MaxUsd -gt 0 -and [double](Get-Spent) -ge $MaxUsd) { Say "cost cap reached (`$$MaxUsd)"; $result = 10; break }
 
     # steps whose worktree exists and that are not done on the plan branch: resume first
-    $active = @()
-    foreach ($d in Get-ChildItem -Directory $WT) {
+    $retained = @()
+    foreach ($d in Get-ChildItem -Directory $WT | Sort-Object Name) {
         if ($d.Name -eq '_plan') { continue }
         $st = Get-Field (Get-StepFile $PWT $d.Name) 'status'
         if ($st -eq 'done') { git -C $RepoRoot worktree remove --force $d.FullName; git -C $RepoRoot branch -q -D "step/$Plan/$($d.Name)" 2>$null; continue }
         if ($st -eq 'blocked') { continue }
         if ($d.Name -in $skip) { continue }
-        $active += $d.Name
+        $retained += $d.Name
+    }
+    # A retained step starts again only with an unchanged contract and if it is still eligible.
+    # A step that does not start uses no slot and no attempt, and the picker must not select it.
+    $active = @(); $notes = @(); $amended = @(); $passed = @()
+    if ($retained.Count -gt 0) {
+        $verdicts = @(& $Py -I (Join-Path $Here 'lib/resume_step.py') $RepoRoot $Plan $Work @retained)
+        if ($LASTEXITCODE -ne 0) { Say 'cannot check the retained steps; no worker started'; $result = 11; break }
+        foreach ($line in $verdicts) {
+            if (-not $line) { continue }
+            $verdict, $sid, $note = $line -split "`t", 3
+            if ($verdict -eq 'resume') { $active += $sid; continue }
+            $passed += $sid
+            if ($verdict -eq 'defer') { continue }
+            if ($verdict -eq 'amended') { $note = "AMENDED STEP ${sid}: $note"; $amended += $sid } else { $note = "HELD STEP ${sid}: $note" }
+            $notes += $note
+            if ($note -notin $said) { Say $note; $said += $note }
+        }
     }
     $active = @($active | Select-Object -First $Jobs)
     $batch = @($active)
     if ($batch.Count -lt $Jobs) {
-        foreach ($line in @(Invoke-Pick ready $PlanDir --max $Jobs --active ($active -join ',') --skip ($skip -join ','))) {
+        foreach ($line in @(Invoke-Pick ready $PlanDir --max $Jobs --active ($active -join ',') --skip ((@($skip) + @($passed)) -join ','))) {
             if ($line) { $batch += ($line | ConvertFrom-Json).id }
         }
     }
     if ($batch.Count -eq 0) {
         $summary = Invoke-Pick summary $PlanDir; $code = $LASTEXITCODE
         Say "no step to run: $summary"
+        if ($code -ne 0 -and $amended.Count -gt 0) { Say "WAITING FOR AMENDMENT RECONCILIATION: $($amended -join ' ') (not an operator gate)" }
         if ($code -eq 0) { Say 'ALL STEPS DONE'; $result = 0 }
         elseif ($waitingOps.Count -gt 0 -or $code -eq 12) { Say "WAITING FOR OPERATOR: $($waitingOps -join ' ') (do the action, then run again)"; $result = 12 }
         else { Say 'BLOCKED or waiting'; $result = 11 }
@@ -548,6 +569,7 @@ while ($true) {
     if ($stall -ge 6) { Say "stall breaker: $stall batches without progress"; $result = 11; break }
     Start-Sleep -Seconds 1
 }
+foreach ($note in $notes) { Say $note }   # repeat at exit: revisions and next action
 Say "finished (exit $result). spent `$$(Get-Spent). log: $(Join-Path $Work 'driver.out')"
 $LockHandle.Dispose()
 exit $result
