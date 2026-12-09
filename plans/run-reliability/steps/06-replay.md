@@ -27,6 +27,12 @@ Add the new offline regressions to the existing runner-tests CI job. Execute bot
 
 The gate passes and the step records the commands, results and revision. Keep the gate and scope from the plan branch.
 
+## Evidence
+
+Tested runner revision: `1117585`. Test and CI revision: `dc4ec91`. PowerShell 7.7.1. Date: 2026-12-08.
+
+The commands, results and counts are in the [verification record](../records/verification.md). All parts of the gate passed when each ran alone. The driver runs the exact gate.
+
 ## Resume notes
 
-(none)
+No work remains. The verification record has one observation for the orchestrator about the PowerShell gate log.
