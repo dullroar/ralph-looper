@@ -286,8 +286,12 @@ function Write-Outcome([hashtable]$a, [string]$stage, [string]$disposition) {
 function Test-Gate([hashtable]$a, [string]$gate, [string]$cwd) {
     $a.Gate = 'fail'
     if (-not $gate) { return $false }
-    $a.GateExit = Invoke-Shell $gate $cwd (Join-Path $Work "logs/gate-$($a.Sid).out") $GateTimeoutMin
+    $log = Join-Path $Work "logs/gate-$($a.Sid).out"
+    $a.GateExit = Invoke-Shell $gate $cwd $log $GateTimeoutMin
     $a.GateTimeout = $script:TimedOut
+    # As the bash driver does, keep all gate output in the log that the failure message names.
+    [System.IO.File]::AppendAllText($log, [System.IO.File]::ReadAllText("$log.err"))
+    Remove-Item -Force "$log.err"
     if ($a.GateExit -ne 0) { return $false }
     $a.Gate = 'pass'
     return $true

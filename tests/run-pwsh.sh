@@ -74,6 +74,7 @@ plan2 editgate 01-e "test -f 01-e.out"
 plan2 secret 01-k "test -f 01-k.out"
 plan2 conflict 01-m "test -f 01-m.out"
 plan2 nolocal 01-n "test -f 01-n.out" "" $'agent: local\n'
+plan2 gateerr 01-s "echo from-stdout; echo only-on-stderr >&2; exit 5"
 git add -A; git commit -q -m plans
 printf '#!/usr/bin/env bash\ncat > /dev/null\nexit 3\n' > "$TMP/fail-agent.sh"
 printf '#!/usr/bin/env bash\ncat > /dev/null\nsleep 20\n' > "$TMP/slow-agent.sh"
@@ -121,4 +122,12 @@ outcome conflict 01-m 'stage="merge"' 'disposition="failed"' 'gate="pass"' merge
 NOLOCAL_PATH="$(printf '%s' "$PATH" | tr ':' '\n' | while IFS= read -r d; do [ -n "$d" ] && [ ! -e "$d/local-coder-agent" ] && printf '%s:' "$d"; done)"
 run_plan nolocal PATH="${NOLOCAL_PATH%:}"
 outcome nolocal 01-n 'stage="route"' 'disposition="unavailable"' launched=false worker_exit=null
+
+echo "== 4. the gate log has stdout, then stderr =="
+run_plan gateerr
+outcome gateerr 01-s 'stage="gate"' 'disposition="failed"' gate_exit=5 gate_timeout=false
+GLOG="$RALPH_WORK/demo/gateerr/logs/gate-01-s.out"
+grep -q 'only-on-stderr' "$GLOG" || fail "gate stderr is not in the gate log"
+[ "$(paste -sd ' ' "$GLOG")" = "from-stdout only-on-stderr" ] || fail "gate log: wrong content or order"
+[ ! -e "$GLOG.err" ] || fail "separate gate stderr file"
 echo "PASS (PowerShell)"
