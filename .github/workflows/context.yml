@@ -57,3 +57,15 @@ jobs:
         run: python3 tests/test_check_records.py
       - name: Test secret_guard
         run: python3 tests/test_secret_guard.py
+      - name: Require PowerShell and test the PowerShell driver
+        run: command -v pwsh && bash tests/run-pwsh.sh
+      - name: Test target preflight
+        run: python3 tests/test_target_preflight.py
+      - name: Test the long-run replay
+        run: python3 tests/test_long_run.py
+      - name: Test explain batch
+        run: python3 tests/test_explain_batch.py
+      - name: Test resume and amendment
+        run: python3 tests/test_resume_amendment.py
+      - name: Test the runbook
+        run: python3 tests/test_runbook.py
