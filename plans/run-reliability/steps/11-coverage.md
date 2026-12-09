@@ -1,14 +1,14 @@
 ---
 id: 11-coverage
-status: pending
+status: done
 depends_on: [11a-owner-exclusions]
 touches:
   - plans/run-reliability/records/preflight-coverage.md
 lane: none
 gate: python3 plans/run-reliability/fleet/check_rollout.py coverage && test -s plans/run-reliability/records/preflight-coverage.md && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T17:36:07Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Reconcile every repository against its published result
