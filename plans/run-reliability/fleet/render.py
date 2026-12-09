@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Reconcile the owner inventory and render wave bundles outside Git. Standard library only.
+
+Run me when: the operator or the orchestrator prepares the plan preflight rollout.
+
+Commands:
+  pin                    Write pin.json from the Git objects of the template.
+  reconcile [--operator] [--refreeze]
+                         Freeze one disposition for each repository identity. Without --operator, it
+                         reads remotes with no credential. --operator uses the credentials of the operator.
+  render pilot [NAME ...] [--replace]
+                            Render the pilot wave (two targets by default). --replace sets aside a
+                            pilot wave that has no fanout state.
+  render fleet [--size N]   Render numbered waves for each target that has no wave.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import rolloutlib as lib
+from rolloutlib import RolloutError, require
+
+SEED = lib.FLEET / "seed"
+COLUMNS = "repo\tbase\tchild_plan\tmode\tsource\trun\n"
+
+
+# ---- pin ----
+
+def make_pin(cfg: lib.Config, commit: str = lib.TEMPLATE_COMMIT) -> dict:
+    paths = (lib.probe.CHECKER, lib.probe.TESTS, lib.probe.FIXTURES)
+    files = {path: {"blob": oid, "sha256": lib.sha256(lib.blob(cfg.template, oid))}
+             for path, oid in lib.files_at(cfg.template, commit, *paths).items()}
+    require(lib.probe.CHECKER in files, "the template commit has no checker")
+    return {"repository": "repo-template", "commit": commit, "files": files}
+
+
+# ---- reconcile ----
+
+def find_clones(cfg: lib.Config) -> dict[str, list[Path]]:
+    clones: dict[str, list[Path]] = {}
+    for path in sorted(cfg.repos.iterdir()):
+        if path.is_dir() and not path.is_symlink() and (path / ".git").exists():
+            url = lib.text(path, "remote", "get-url", "origin")
+            if url:
+                clones.setdefault(lib.identity_of(url), []).append(path)
+    return clones
+
+
+def registry_names(path: Path) -> set[str]:
+    if not path.is_file():
+        return set()
+    rows = [line.split("|")[1].strip() for line in path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("|") and line.count("|") > 2]
+    return {name for name in rows if name != "Repo" and set(name) - set("- :")}
+
+
+def classify(cfg: lib.Config, pin: dict, repo: dict, clones: list[Path], operator: bool) -> dict:
+    row = {k: repo[k] for k in ("id", "name", "full_name", "visibility", "default_branch", "archived")}
+    canonical = cfg.repos / repo["name"]
+    row.update(base_sha="", base_source="", aliases=[p.name for p in clones if p != canonical],
+               disposition="outstanding", reason="", content=None, proof=None, active_plans=[])
+
+    def outstanding(reason: str) -> dict:
+        row["reason"] = reason
+        return row
+
+    if repo["archived"]:
+        return outstanding("archived")
+    if not clones:
+        return outstanding("missing clone: stage a clean clone")
+    if canonical not in clones or not (canonical / ".git").is_dir():
+        return outstanding("noncanonical checkout: stage a clean clone")
+    branch = repo["default_branch"]
+    url = lib.text(canonical, "remote", "get-url", "origin") if operator else repo["clone_url"]
+    head = lib.remote_head(url, branch, operator, canonical)
+    if head:
+        row.update(base_sha=head, base_source="remote")
+    else:
+        row.update(base_sha=lib.commit_of(canonical, f"refs/remotes/origin/{branch}"),
+                   base_source="tracking-ref")
+        return outstanding("inaccessible remote or missing default branch: verify with operator credentials")
+    if not lib.commit_of(canonical, head):
+        return outstanding("clone is behind: fetch the default branch")
+    row["content"] = info = lib.delivered(canonical, head, pin)
+    row["active_plans"] = lib.active_plans(cfg, canonical, repo["name"], head)
+    if info["state"] == "complete" and info["ci"]:
+        try:
+            row["proof"] = lib.prove(canonical, head, pin, cfg.runner)
+            row["disposition"] = "current"
+            return row
+        except RolloutError as exc:
+            return outstanding(f"checker is present but a proof fails: {str(exc).splitlines()[0]}")
+    if info["state"] == "divergent":
+        return outstanding("divergent checker: review the differences before replacement")
+    if row["active_plans"]:
+        return outstanding("busy: an active plan, use a catch-up wave")
+    if lib.text(canonical, "status", "--porcelain", "--untracked-files=all"):
+        return outstanding("busy: dirty checkout")
+    if lib.commit_of(canonical, f"refs/heads/{branch}") != head:
+        return outstanding("local default branch differs from the remote: update or stage a clean clone")
+    if lib.files_at(canonical, head, f"plans/{lib.CHILD}"):
+        return outstanding(f"base already has plans/{lib.CHILD}")
+    row["disposition"] = "adopt"
+    return row
+
+
+def reconcile(cfg: lib.Config, operator: bool = False, refreeze: bool = False) -> dict:
+    snapshot = lib.read_snapshot(cfg.snapshot)
+    pin = lib.load_pin(cfg)
+    if cfg.freeze.is_file() and not refreeze:
+        freeze = lib.load(cfg.freeze, "freeze record")
+        require(freeze["snapshot_sha256"] == lib.sha256(cfg.snapshot.read_bytes()),
+                "the owner snapshot changed after the freeze (use --refreeze)")
+        require(freeze["inventory_sha256"] == lib.sha256(cfg.inventory.read_bytes()),
+                "the frozen inventory changed (digest mismatch)")
+        return lib.load(cfg.inventory, "frozen inventory")
+    clones = find_clones(cfg)
+    rows = [classify(cfg, pin, repo, clones.get(repo["full_name"].lower(), []), operator)
+            for repo in sorted(snapshot["repositories"], key=lambda r: r["id"])]
+    names = {r["name"] for r in rows}
+    registry = registry_names(cfg.registry)
+    known = {r["full_name"].lower() for r in rows}
+    inventory = {
+        "frozen_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "observed_at": snapshot["observed_at"], "pin": pin["commit"],
+        "runner_revision": lib.commit_of(lib.RUNNER_ROOT, "HEAD"),
+        "registry_only": sorted(registry - names), "snapshot_only": sorted(names - registry),
+        "unowned_origins": sorted(set(clones) - known), "rows": rows,
+    }
+    history = list(lib.load(cfg.freeze, "freeze record")["history"]) if cfg.freeze.is_file() else []
+    lib.dump(cfg.inventory, inventory)
+    digest = lib.sha256(cfg.inventory.read_bytes())
+    lib.dump(cfg.root / "history" / f"{digest}.json", inventory)
+    lib.dump(cfg.freeze, {"snapshot_sha256": lib.sha256(cfg.snapshot.read_bytes()),
+                          "inventory_sha256": digest, "history": [*history, digest]})
+    return inventory
+
+
+# ---- render ----
+
+def fill(name: str, values: dict[str, str]) -> bytes:
+    data = (SEED / name).read_text(encoding="utf-8")
+    for key, value in values.items():
+        data = data.replace(f"@{key}@", value)
+    return data.encode()
+
+
+def seed_for(cfg: lib.Config, pin: dict, row: dict) -> dict[str, bytes]:
+    """The child plan of one target. Routes, CI paths and gates come from the actual base."""
+    info = row["content"]
+    plan = f"plans/{lib.CHILD}"
+    indexes = ["plans/AGENTS.md"] if info["index_builder"] else []
+    if info["workflows"]:
+        preferred = [p for p in info["workflows"] if Path(p).stem in ("context", "ci", "test", "tests")]
+        workflow, route = (preferred or info["workflows"])[0], "model"
+    else:
+        workflow, route = ".github/workflows/plan-preflight.yml", "script"
+    extra = " && python3 scripts/check_context.py" if info["context_check"] else ""
+
+    def touches(*paths: str) -> str:
+        return "".join(f"  - {p}\n" for p in paths)
+
+    scripts_index = ["scripts/AGENTS.md"] if info["index_builder"] else []
+    docs_index = ["docs/README.md"] if route != "script" else []
+    values = {
+        "WORKFLOW": workflow, "EXTRA_GATE": extra,
+        "AUDIT_TOUCHES": touches(f"{plan}/records/audit.json", f"{plan}/steps/01-audit.md", *indexes),
+        "INSTALL_TOUCHES": touches(lib.probe.CHECKER, lib.probe.TESTS, f"{lib.probe.FIXTURES}/**",
+                                   f"{plan}/steps/02-install.md", *scripts_index, *indexes),
+        "INTEGRATE_TOUCHES": touches(workflow, "docs/plan-preflight.md", *docs_index,
+                                     f"{plan}/steps/03-integrate.md", *indexes),
+        "VERIFY_TOUCHES": touches(f"{plan}/records/verify.json", f"{plan}/steps/04-verify.md", *indexes),
+        # A model step has no `agent:` line: the operator selects the agent with --agent.
+        "ROUTE": f"agent: script\nrun: python3 {plan}/tools/child.py integrate\n" if route == "script" else "",
+    }
+    files = {name: fill(name, values) for name in
+             ("goal.md", "plan.md", "spec.md", "loop.yaml", "steps/01-audit.md", "steps/02-install.md",
+              "steps/03-integrate.md", "steps/04-verify.md")}
+    for name in ("child.py", "probe.py"):
+        files[f"tools/{name}"] = (lib.FLEET / name).read_bytes()
+    payload = {}
+    for index, (path, entry) in enumerate(sorted(pin["files"].items())):
+        stored = f"reference/{index:02d}.blob"  # a neutral name: the target does not collect it as a test
+        files[stored] = lib.blob(cfg.template, entry["blob"])
+        payload[path] = {"stored": stored, "sha256": entry["sha256"]}
+    files["reference/target.json"] = (json.dumps(
+        {"pin": pin["commit"], "base_sha": row["base_sha"], "workflow": workflow,
+         "workflows": info["workflows"], "context_check": info["context_check"],
+         "checker_before": info["checker"], "payload": payload}, indent=2, sort_keys=True) + "\n").encode()
+    return files
+
+
+def tree_digest(files: dict[str, bytes]) -> str:
+    return lib.sha256("".join(f"{p}\0{lib.sha256(files[p])}\n" for p in sorted(files)).encode())
+
+
+def read_waves(bundle: Path) -> dict[str, list[list[str]]]:
+    return {path.stem: [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines()[1:] if line]
+            for path in sorted((bundle / "waves").glob("*.tsv"))}
+
+
+def write_wave(cfg: lib.Config, pin: dict, name: str, rows: list[dict]) -> None:
+    record_path = cfg.bundle / "bundle.json"
+    record = lib.load(record_path, "bundle record") if record_path.is_file() else {"waves": {}}
+    files = {f"waves/{name}.tsv": (COLUMNS + "".join(
+        f"{r['name']}\t{r['default_branch']}\t{lib.CHILD}\tseed\tseeds/{r['name']}\tyes\n" for r in rows)).encode()}
+    for row in rows:
+        files.update({f"seeds/{row['name']}/{p}": d for p, d in seed_for(cfg, pin, row).items()})
+    digest = tree_digest(files)
+    old = record["waves"].get(name)
+    require(old is None or old["sha256"] == digest, f"unexpected digest change in wave {name}")
+    for path, data in files.items():
+        dest = cfg.bundle / path
+        require(not dest.exists() or dest.read_bytes() == data, f"unexpected digest change: {path}")
+        dest.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        dest.write_bytes(data)
+    record["waves"][name] = {"sha256": digest, "files": sorted(files),
+                             "inventory_sha256": (old or {}).get("inventory_sha256")
+                             or lib.sha256(cfg.inventory.read_bytes()),
+                             "pin": pin["commit"]}
+    lib.dump(record_path, record)
+
+
+def set_aside(cfg: lib.Config, name: str) -> None:
+    """Move a wave that never ran out of the bundle. Keep its files for the record."""
+    record_path = cfg.bundle / "bundle.json"
+    record = lib.load(record_path, "bundle record")
+    require(name in record["waves"], f"no wave {name} to replace")
+    require(not (cfg.work / "fanout" / lib.PARENT / name).exists(),
+            f"wave {name} has fanout state: use the fanout amend or followup commands")
+    entry = record["waves"].pop(name)
+    keep = cfg.root / "replaced" / entry["sha256"]
+    for item in entry["files"]:
+        (keep / item).parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        (cfg.bundle / item).replace(keep / item)
+    lib.dump(record_path, record)
+
+
+def render(cfg: lib.Config, kind: str, names: list[str] | None = None, size: int = 2,
+           replace: bool = False) -> list[str]:
+    inventory = reconcile(cfg)
+    if replace:
+        require(kind == "pilot", "--replace is only for the pilot wave")
+        set_aside(cfg, "pilot")
+    pin = lib.load_pin(cfg)
+    waves = read_waves(cfg.bundle)
+    assigned = {row[0] for rows in waves.values() for row in rows}
+    ready = {r["name"]: r for r in inventory["rows"] if r["disposition"] == "adopt"}
+    require(size >= 1, "--size must be 1 or more")
+    if kind == "pilot":
+        if "pilot" in waves and not names:
+            return ["pilot"]
+        if not names:
+            # One project from the template and one with a different layout, if both exist.
+            order = sorted(ready.values(), key=lambda r: (r["visibility"] != "public", r["name"]))
+            first = [next((r for r in order if r["content"]["context_check"] is layout), None)
+                     for layout in (True, False)]
+            picks = [r for r in first if r]
+            picks += [r for r in order if r not in picks]
+            names = [r["name"] for r in picks[:2]]
+        require(len(names) == min(2, len(ready)) and len(set(names)) == len(names),
+                "the pilot needs two distinct targets (or each ready target, if fewer)")
+        require(all(n in ready for n in names), "a pilot target is not ready for adoption")
+        if names:
+            write_wave(cfg, pin, "pilot", [ready[n] for n in names])
+        return ["pilot"] if names else []
+    todo = [ready[n] for n in sorted(ready) if n not in assigned]
+    number = sum(name.startswith("fleet-") for name in waves)
+    made = []
+    for start in range(0, len(todo), size):
+        number += 1
+        made.append(f"fleet-{number:02d}")
+        write_wave(cfg, pin, made[-1], todo[start:start + size])
+    return made
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("pin")
+    rec = sub.add_parser("reconcile")
+    rec.add_argument("--operator", action="store_true")
+    rec.add_argument("--refreeze", action="store_true")
+    ren = sub.add_parser("render")
+    ren.add_argument("kind", choices=("pilot", "fleet"))
+    ren.add_argument("names", nargs="*")
+    ren.add_argument("--size", type=int, default=2)
+    ren.add_argument("--replace", action="store_true", help="replace a pilot wave that never ran")
+    args = parser.parse_args(argv)
+    try:
+        cfg = lib.Config()
+        if args.command == "pin":
+            lib.dump(cfg.pin_file, make_pin(cfg))
+            print("pin written")
+        elif args.command == "reconcile":
+            inventory = reconcile(cfg, args.operator, args.refreeze)
+            counts: dict[str, int] = {}
+            for row in inventory["rows"]:
+                key = row["disposition"] + (f": {row['reason']}" if row["reason"] else "")
+                counts[key] = counts.get(key, 0) + 1
+            print(f"{len(inventory['rows'])} identities")
+            for key, count in sorted(counts.items()):
+                print(f"  {count:3d}  {key}")
+        else:
+            print("waves: " + (", ".join(render(cfg, args.kind, args.names, args.size, args.replace)) or "none"))
+    except (RolloutError, OSError) as exc:
+        print(f"render: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
