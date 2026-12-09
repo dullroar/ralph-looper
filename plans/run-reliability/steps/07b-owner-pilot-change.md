@@ -1,6 +1,6 @@
 ---
 id: 07b-owner-pilot-change
-status: pending
+status: done
 depends_on: [07-prepare-rollout]
 touches:
   - plans/run-reliability/fleet/render.py
@@ -11,9 +11,9 @@ touches:
   - plans/run-reliability/records/preflight-baseline.md
 lane: none
 gate: python3 plans/run-reliability/fleet/test_rollout.py && python3 plans/run-reliability/fleet/check_rollout.py inventory && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T13:24:36Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Apply owner decisions: an active-plan target and a larger pilot

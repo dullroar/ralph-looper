@@ -11,6 +11,8 @@ Commands:
   render pilot [NAME ...] [--replace]
                             Render the pilot wave (two targets by default). --replace sets aside a
                             pilot wave that has no fanout state.
+  render pilot --add NAME   Append one target to the pilot wave, even after it ran. It needs an
+                            add-to-pilot owner decision. The earlier rows do not change.
   render fleet [--size N]   Render numbered waves for each target that has no wave.
 """
 from __future__ import annotations
@@ -58,11 +60,12 @@ def registry_names(path: Path) -> set[str]:
     return {name for name in rows if name != "Repo" and set(name) - set("- :")}
 
 
-def classify(cfg: lib.Config, pin: dict, repo: dict, clones: list[Path], operator: bool) -> dict:
+def classify(cfg: lib.Config, pin: dict, repo: dict, clones: list[Path], operator: bool,
+             allowed_plans: dict[int, set[str]] | None = None) -> dict:
     row = {k: repo[k] for k in ("id", "name", "full_name", "visibility", "default_branch", "archived")}
     canonical = cfg.repos / repo["name"]
     row.update(base_sha="", base_source="", aliases=[p.name for p in clones if p != canonical],
-               disposition="outstanding", reason="", content=None, proof=None, active_plans=[])
+               disposition="outstanding", reason="", content=None, proof=None, active_plans=[], decision="")
 
     def outstanding(reason: str) -> dict:
         row["reason"] = reason
@@ -97,7 +100,9 @@ def classify(cfg: lib.Config, pin: dict, repo: dict, clones: list[Path], operato
     if info["state"] == "divergent":
         return outstanding("divergent checker: review the differences before replacement")
     if row["active_plans"]:
-        return outstanding("busy: an active plan, use a catch-up wave")
+        if not set(row["active_plans"]) <= (allowed_plans or {}).get(repo["id"], set()):
+            return outstanding("busy: an active plan, use a catch-up wave")
+        row["decision"] = "adopt-with-active-plan"
     if lib.text(canonical, "status", "--porcelain", "--untracked-files=all"):
         return outstanding("busy: dirty checkout")
     if lib.commit_of(canonical, f"refs/heads/{branch}") != head:
@@ -118,8 +123,10 @@ def reconcile(cfg: lib.Config, operator: bool = False, refreeze: bool = False) -
         require(freeze["inventory_sha256"] == lib.sha256(cfg.inventory.read_bytes()),
                 "the frozen inventory changed (digest mismatch)")
         return lib.load(cfg.inventory, "frozen inventory")
+    decisions = lib.load_decisions(cfg, snapshot)
+    allowed = {d["repo_id"]: set(d["plans"]) for d in decisions if d["kind"] == "adopt-with-active-plan"}
     clones = find_clones(cfg)
-    rows = [classify(cfg, pin, repo, clones.get(repo["full_name"].lower(), []), operator)
+    rows = [classify(cfg, pin, repo, clones.get(repo["full_name"].lower(), []), operator, allowed)
             for repo in sorted(snapshot["repositories"], key=lambda r: r["id"])]
     names = {r["name"] for r in rows}
     registry = registry_names(cfg.registry)
@@ -130,6 +137,7 @@ def reconcile(cfg: lib.Config, operator: bool = False, refreeze: bool = False) -
         "runner_revision": lib.commit_of(lib.RUNNER_ROOT, "HEAD"),
         "registry_only": sorted(registry - names), "snapshot_only": sorted(names - registry),
         "unowned_origins": sorted(set(clones) - known), "rows": rows,
+        "decisions_sha256": lib.sha256(cfg.decisions.read_bytes()) if decisions else None,
     }
     history = list(lib.load(cfg.freeze, "freeze record")["history"]) if cfg.freeze.is_file() else []
     lib.dump(cfg.inventory, inventory)
@@ -240,9 +248,58 @@ def set_aside(cfg: lib.Config, name: str) -> None:
     lib.dump(record_path, record)
 
 
+def add_to_pilot(cfg: lib.Config, pin: dict, inventory: dict, name: str) -> None:
+    """Append one target to the pilot wave. The rows that already ran stay as they are."""
+    record_path = cfg.bundle / "bundle.json"
+    require(record_path.is_file(), "no bundle record: render the pilot wave first")
+    record = lib.load(record_path, "bundle record")
+    old = record["waves"].get("pilot")
+    require(old, "no pilot wave: render it first")
+    row = next((r for r in inventory["rows"] if r["name"] == name), None)
+    require(row, f"{name}: not in the inventory")
+    require(row["disposition"] == "adopt", f"{name}: not ready for adoption ({row['disposition']})")
+    require(name not in {r[0] for rows in read_waves(cfg.bundle).values() for r in rows},
+            f"{name}: already in a wave")
+    decisions = lib.load_decisions(cfg, lib.read_snapshot(cfg.snapshot))
+    decision = next((d for d in decisions if d["kind"] == "add-to-pilot" and d["repo_id"] == row["id"]), None)
+    require(decision, f"{name}: no add-to-pilot decision")
+    require(old["pin"] == pin["commit"], "the pin changed since the pilot wave was rendered")
+    require(tree_digest({f: (cfg.bundle / f).read_bytes() for f in old["files"]}) == old["sha256"],
+            "pilot wave: digest mismatch before the change")
+    tsv = cfg.bundle / "waves" / "pilot.tsv"
+    previous = tsv.read_bytes()
+    line = f"{row['name']}\t{row['default_branch']}\t{lib.CHILD}\tseed\tseeds/{row['name']}\tyes\n".encode()
+    seeds = {f"seeds/{name}/{p}": d for p, d in seed_for(cfg, pin, row).items()}
+    require(not set(seeds) & set(old["files"]), f"{name}: the pilot wave already has seed files")
+    for path, data in seeds.items():
+        require(not (cfg.bundle / path).exists() or (cfg.bundle / path).read_bytes() == data,
+                f"unexpected digest change: {path}")
+    keep = cfg.root / "replaced" / old["sha256"] / "waves" / "pilot.tsv"
+    keep.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    keep.write_bytes(previous)
+    for path, data in seeds.items():
+        dest = cfg.bundle / path
+        dest.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        dest.write_bytes(data)
+    tsv.write_bytes(previous + line)
+    files = sorted({*old["files"], *seeds})
+    record["waves"]["pilot"] = {
+        "sha256": tree_digest({f: (cfg.bundle / f).read_bytes() for f in files}), "files": files,
+        "inventory_sha256": lib.sha256(cfg.inventory.read_bytes()), "pin": pin["commit"],
+        "added": [*old.get("added", []), {"name": name, "repo_id": row["id"], "decision": "add-to-pilot",
+                                          "date": decision["date"]}],
+        "history": [*old.get("history", []), {"sha256": old["sha256"], "files": old["files"],
+                                              "inventory_sha256": old["inventory_sha256"]}]}
+    lib.dump(record_path, record)
+
+
 def render(cfg: lib.Config, kind: str, names: list[str] | None = None, size: int = 2,
-           replace: bool = False) -> list[str]:
+           replace: bool = False, add: str | None = None) -> list[str]:
     inventory = reconcile(cfg)
+    if add:
+        require(kind == "pilot" and not names and not replace, "--add takes one name and only the pilot kind")
+        add_to_pilot(cfg, lib.load_pin(cfg), inventory, add)
+        return ["pilot"]
     if replace:
         require(kind == "pilot", "--replace is only for the pilot wave")
         set_aside(cfg, "pilot")
@@ -290,6 +347,7 @@ def main(argv: list[str] | None = None) -> int:
     ren.add_argument("names", nargs="*")
     ren.add_argument("--size", type=int, default=2)
     ren.add_argument("--replace", action="store_true", help="replace a pilot wave that never ran")
+    ren.add_argument("--add", metavar="NAME", help="append one target to the pilot wave (needs an owner decision)")
     args = parser.parse_args(argv)
     try:
         cfg = lib.Config()
@@ -306,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
             for key, count in sorted(counts.items()):
                 print(f"  {count:3d}  {key}")
         else:
-            print("waves: " + (", ".join(render(cfg, args.kind, args.names, args.size, args.replace)) or "none"))
+            print("waves: " + (", ".join(render(cfg, args.kind, args.names, args.size, args.replace, args.add)) or "none"))
     except (RolloutError, OSError) as exc:
         print(f"render: {exc}", file=sys.stderr)
         return 1

@@ -41,11 +41,17 @@ Three snapshot identities are not in the generated workspace registry. No regist
 
 An earlier freeze counted a template folder of plans as an active plan. The tool now ignores that folder. The earlier inventory stays in the runtime history.
 
+## Owner decisions (step 07b)
+
+After the pilot ran, the owner made two decisions about one more repository. First, adopt the checker in it now, although its active plan has not started. Second, add it to the pilot. The owner keeps the decision record outside Git. The tools read it, and the `inventory` and `wave pilot` gates accept a pilot of three only when it authorizes the third target.
+
+A read-only run of the `inventory` gate on the current runtime freeze shows 35 identities: 1 current, 29 ready, 5 outstanding, pilot 2. The operator must refreeze with `render.py reconcile --operator --refreeze` before the decision has an effect. The counts above are from the earlier freeze and stay as they are.
+
 ## Observed results
 
 | Command | Result |
 | --- | --- |
-| `python3 plans/run-reliability/fleet/test_rollout.py` | 4 tests pass |
+| `python3 plans/run-reliability/fleet/test_rollout.py` | 8 tests pass (4 added by step 07b) |
 | `python3 plans/run-reliability/fleet/check_rollout.py inventory` | Exit 0: 35 identities, pilot 2 |
 | `lib/fanout.py ready` on the pilot wave | 2 targets ready |
 | `lib/fanout.py ready` on a scratch wave of all ready targets | 23 targets ready |
