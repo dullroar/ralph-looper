@@ -48,6 +48,8 @@ Never put a local path in a tracked file. Set these values in the environment.
 3. **Gate.** The driver runs the gate in the step worktree.
 4. **Touches enforcement.** The driver lists all changed paths: commits since the start commit, staged and unstaged changes, and untracked files. Each path must match a `touches` entry (the glob rules of `scripts/check_plan.py`), or be the step file, or be a generated index file (`memory/AGENTS.md`, `plans/AGENTS.md`, `scripts/AGENTS.md`). Otherwise the attempt fails, and the driver lists the paths. The driver stages only the allowed paths. It does not use `git add -A` without paths.
 
+Before a dispatch, the driver also runs the committed plan checker of the target, and it does not start a retained step with a changed contract. See the [orchestrator guide](orchestration.md).
+
 A merged step can add new step files to its plan. Put the new files in `touches` (for example `plans/<plan>/steps/*.md`). The next loop picks them up.
 
 ## Capabilities
@@ -72,7 +74,7 @@ Later plans check these words before they start.
 | 0 | All steps are done. |
 | 3 | Another loop runs for this plan. |
 | 10 | Stopped early (pause, stop, iteration budget or cost cap). |
-| 11 | Blocked, or no step can run. |
+| 11 | Blocked, or no step can run. Also an amended or held step, or a failed preflight. |
 | 12 | Waiting for operator. |
 | 75 | Usage limit (handoff). |
 

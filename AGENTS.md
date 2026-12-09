@@ -2,8 +2,12 @@
 
 This repository is `ralph-looper`. It is a tool that runs the steps of a plan with a coding agent (Claude Code, Codex, GitHub Copilot). It works for any repository that follows the `repo-template` layout.
 
+Planners and orchestrators: read `docs/planning.md` before a launch and `docs/orchestration.md` after a failure, wait or new finding. Workers do not need them for a step. An orchestrator does not change acceptance criteria, authority or budget: the owner does. Operator actions stay with the operator.
+
 Files:
 
+- `lib/resume_step.py`: checks retained step worktrees and reconciles an amended step. `lib/target_preflight.py`: runs the plan checker of the target before dispatch.
+- `tests/test_runbook.py`: runs the examples of `docs/orchestration.md`.
 - `ralph-looper`: the driver script (bash). `ralph-looper.ps1`: the same driver for PowerShell 7 (Windows).
 - `ralph-pusher` and `ralph-pusher.ps1`: push the plan and step branches to a remote for off-machine backup. The user runs them, with the user's credentials. Agents never run them.
 - Keep the bash and PowerShell versions equal in behavior. Change both in the same commit.
