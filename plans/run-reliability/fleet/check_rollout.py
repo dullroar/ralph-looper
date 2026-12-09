@@ -17,7 +17,7 @@ from pathlib import Path
 import rolloutlib as lib
 from rolloutlib import RolloutError, require
 
-DISPOSITIONS = ("current", "adopt", "outstanding")
+DISPOSITIONS = ("current", "adopt", "excluded", "outstanding")
 
 
 def frozen(cfg: lib.Config) -> tuple[dict, dict]:
@@ -40,7 +40,12 @@ def frozen(cfg: lib.Config) -> tuple[dict, dict]:
         require(all(row.get(k) == source[k] for k in ("name", "full_name", "default_branch", "archived")),
                 f"{row.get('name')}: row differs from the snapshot")
         require(row.get("disposition") in DISPOSITIONS, f"{row['name']}: no disposition")
-        require(row["disposition"] != "outstanding" or row.get("reason"), f"{row['name']}: no reason")
+        require(row["disposition"] not in ("outstanding", "excluded") or row.get("reason"),
+                f"{row['name']}: no reason")
+        if row["disposition"] == "excluded":
+            decision = lib.exclusion_of(lib.load_decisions(cfg, snapshot), row["id"])
+            require(decision and source["archived"] and row["reason"] == decision["reason"],
+                    f"{row['name']}: excluded without a valid owner decision")
     return inventory, snapshot
 
 
@@ -115,7 +120,7 @@ def check_inventory(cfg: lib.Config) -> str:
     assigned = waves(cfg, inventory)
     for row in inventory["rows"]:
         repo = cfg.repos / row["name"]
-        if row["disposition"] == "outstanding":
+        if row["disposition"] in ("outstanding", "excluded"):
             continue
         require(row.get("base_source") == "remote" and lib.commit_of(repo, row["base_sha"] or "none"),
                 f"{row['name']}: the base is not a fetched remote revision")
@@ -225,7 +230,7 @@ def check_wave(cfg: lib.Config, kind: str) -> str:
     done = verify_waves(cfg, pin, inventory, selected)
     if not selected:
         covered = set(verify_waves(cfg, pin, inventory, {"pilot": assigned["pilot"]} if "pilot" in assigned else {}))
-        covered |= {r["name"] for r in inventory["rows"] if r["disposition"] == "current"}
+        covered |= {r["name"] for r in inventory["rows"] if r["disposition"] in ("current", "excluded")}
         require(covered == {r["name"] for r in inventory["rows"]},
                 "zero fleet waves, but pilot and current targets do not cover the inventory")
     return f"wave fleet: {len(selected)} waves, {len(done)} published targets verified"
@@ -233,7 +238,8 @@ def check_wave(cfg: lib.Config, kind: str) -> str:
 
 def check_coverage(cfg: lib.Config) -> str:
     pin = lib.load_pin(cfg)
-    inventory, _ = frozen(cfg)
+    inventory, snapshot = frozen(cfg)
+    decisions = lib.load_decisions(cfg, snapshot)
     final = lib.read_snapshot(cfg.final_snapshot)
     require(final["observed_at"] > inventory["observed_at"], "stale evidence: refresh the owner snapshot")
     rows = {row["id"]: row for row in inventory["rows"]}
@@ -244,6 +250,12 @@ def check_coverage(cfg: lib.Config) -> str:
     for repo in final["repositories"]:
         row = dict(rows[repo["id"]], default_branch=repo["default_branch"], full_name=repo["full_name"])
         try:
+            if row["disposition"] == "excluded":
+                # The exclusion holds only while the repository is archived and a decision names it.
+                require(repo["archived"] and lib.exclusion_of(decisions, row["id"]),
+                        f"{row['name']}: outstanding (no longer archived or no owner decision): reconcile again")
+                counts["excluded"] += 1
+                continue
             require(not repo["archived"], f"{row['name']}: outstanding (archived)")
             require(repo["name"] == row["name"], f"{row['name']}: renamed: extend the rollout")
             local = cfg.repos / row["name"]
@@ -263,7 +275,10 @@ def check_coverage(cfg: lib.Config) -> str:
         except RolloutError as exc:
             errors.append(str(exc))
     require(not errors, f"coverage: {len(errors)} outstanding of {len(rows)}\n" + "\n".join(errors))
-    return f"coverage: discovered {len(rows)}, {dict(counts)}, outstanding 0"
+    current = counts["newly adopted"] + counts["already current"]
+    return (f"coverage: discovered {len(rows)}, current {current} (newly adopted {counts['newly adopted']}, "
+            f"already current {counts['already current']}), excluded {counts['excluded']}, outstanding 0\n"
+            + lib.coverage_label(len(rows), counts["excluded"]))
 
 
 def main(argv: list[str]) -> int:
