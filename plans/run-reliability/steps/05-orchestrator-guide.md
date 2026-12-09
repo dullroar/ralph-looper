@@ -1,6 +1,6 @@
 ---
 id: 05-orchestrator-guide
-status: pending
+status: done
 depends_on: [01-planner-guide, 03b-report, 04c-target-preflight]
 touches:
   - docs/orchestration.md
@@ -14,9 +14,9 @@ touches:
   - tests/test_runbook.py
 lane: none
 gate: python3 tests/test_runbook.py && python3 scripts/check_context.py && git diff --check
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T02:37:50Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Document the first failure, handoff and follow-up
