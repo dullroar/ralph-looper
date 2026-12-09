@@ -22,6 +22,8 @@
 # spaces) if set, else `local-coder-agent` on PATH. It gets the same arguments as claude.
 # A retained step worktree does not start again if the plan changed its contract (AMENDED STEP) or if
 # it is not eligible now (HELD STEP). See lib/resume_step.py.
+# Before a dispatch, the driver runs scripts/plan_preflight.py of the target, as committed on the plan
+# branch. A conflict or a checker error starts no worker (exit 11). See lib/target_preflight.py.
 # -Reconcile moves one stopped, clean step to an amendment that is committed on the plan branch. SHA is
 # the reviewed plan head. It starts no worker. The next run resumes the step. With -VerifyOnly it also
 # runs the gate, scope, secret and merge checks now. A failed check uses no attempt and the step stays
@@ -41,7 +43,8 @@ param(
     [switch]$Status, [switch]$Pause, [switch]$Resume, [switch]$Capabilities,
     [string]$Reconcile = '', [string]$PlanHead = '', [string]$Reason = '', [switch]$VerifyOnly,
     [string]$ReconcileStatus = '',
-    [string]$Worker = ''    # internal: run one step in this process
+    [string]$Worker = '',   # internal: run one step in this process
+    [string]$Checked = ''   # internal: the plan commit that passed the preflight
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -332,7 +335,7 @@ function Invoke-Operator([string]$sid) {
     $res = Join-Path $Work "results/$sid"; $spec = Join-Path $Work "spec/$sid.md"
     $a = New-Attempt $sid 'operator' (Read-Attempts $sid)
     if (Test-Path $swt) { Remove-StepWorktree $sid }
-    $startRev = (git -C $RepoRoot rev-parse $Branch).Trim()
+    $startRev = if ($Checked) { $Checked } else { (git -C $RepoRoot rev-parse $Branch).Trim() }
     if (-not (Save-Spec $startRev $rel $spec)) { Write-Outcome $a 'setup' 'failed'; Set-Content $res 'fail'; "result: $sid has no step file on $Branch"; return }
     $gate = Get-Field $spec 'gate'
     git -C $RepoRoot worktree add -q -B $br $swt $startRev
@@ -377,7 +380,7 @@ function Invoke-Step([string]$sid) {
         $bf = Join-Path $Work "base/$sid"
         $startRev = if (Test-Path $bf) { (Get-Content $bf -Raw).Trim() } else { '' }
         if (-not $startRev) { $startRev = "$(git -C $RepoRoot merge-base $br $Branch 2>$null)".Trim() }
-    } else { $startRev = (git -C $RepoRoot rev-parse $Branch).Trim() }
+    } else { $startRev = if ($Checked) { $Checked } else { (git -C $RepoRoot rev-parse $Branch).Trim() } }
     $a = New-Attempt $sid $Agent $attempts
     if (-not (Save-Spec $startRev $rel $spec)) { Write-Outcome $a 'setup' 'failed'; Set-Content $res 'fail'; "result: $sid has no step file at the plan commit $startRev"; return }
     if ($VerifyOnly) {   # reconciled work: the checks only, no worker
@@ -535,11 +538,21 @@ Say "start: repo=$RepoName plan=$Plan agent=$Agent jobs=$Jobs work=$Work"
 $iter = 0; $stall = 0; $result = 0
 $skip = @(); $waitingOps = @()   # steps not to start again in this run: operator steps that wait, agents not available
 $notes = @(); $amended = @(); $said = @()   # retained steps that must not start (checked again in each batch)
+$session = "$PID-$([DateTime]::UtcNow.Ticks)"   # a new process checks the plan again
 while ($true) {
     if (Test-Path (Join-Path $Work 'PAUSE')) { Say 'PAUSE found. Run -Resume.'; $result = 10; break }
     if (Test-Path (Join-Path $Work 'STOP')) { Say 'STOP found.'; $result = 10; break }
     if ($iter -ge $MaxIterations) { Say 'iteration budget reached'; $result = 10; break }
     if ($MaxUsd -gt 0 -and [double](Get-Spent) -ge $MaxUsd) { Say "cost cap reached (`$$MaxUsd)"; $result = 10; break }
+
+    # The checker of the target, from the plan commit, runs before any dispatch. See lib/target_preflight.py.
+    $checkedRev = "$(git -C $RepoRoot rev-parse "refs/heads/$Branch")".Trim()
+    $report = @(& $Py -I (Join-Path $Here 'lib/target_preflight.py') $RepoRoot $Plan $Work $checkedRev $session $GateTimeoutMin.ToString([cultureinfo]::InvariantCulture))
+    $preflightRc = $LASTEXITCODE
+    if ($report.Count -gt 0) { Say-Block ($report -join "`n") }
+    if ($preflightRc -ne 0) { Say "PREFLIGHT FAILED: no worker started. Correct the plan or the checker on $Branch, then run again."; $result = 11; break }
+    $tree = Join-Path $Work 'preflight/tree'
+    $pickDir = if (Test-Path $tree) { Join-Path $tree "plans/$Plan" } else { $PlanDir }
 
     # steps whose worktree exists and that are not done on the plan branch: resume first
     $retained = @()
@@ -571,12 +584,14 @@ while ($true) {
     $active = @($active | Select-Object -First $Jobs)
     $batch = @($active)
     if ($batch.Count -lt $Jobs) {
-        foreach ($line in @(Invoke-Pick ready $PlanDir --max $Jobs --active ($active -join ',') --skip ((@($skip) + @($passed)) -join ','))) {
+        foreach ($line in @(Invoke-Pick ready $pickDir --max $Jobs --active ($active -join ',') --skip ((@($skip) + @($passed)) -join ','))) {
             if ($line) { $batch += ($line | ConvertFrom-Json).id }
         }
     }
+    # The plan branch moved during selection: check and select again.
+    if ("$(git -C $RepoRoot rev-parse "refs/heads/$Branch")".Trim() -ne $checkedRev) { continue }
     if ($batch.Count -eq 0) {
-        $summary = Invoke-Pick summary $PlanDir; $code = $LASTEXITCODE
+        $summary = Invoke-Pick summary $pickDir; $code = $LASTEXITCODE
         Say "no step to run: $summary"
         if ($code -ne 0 -and $amended.Count -gt 0) { Say "WAITING FOR AMENDMENT RECONCILIATION: $($amended -join ' ') (not an operator gate)" }
         if ($code -eq 0) { Say 'ALL STEPS DONE'; $result = 0 }
@@ -592,7 +607,7 @@ while ($true) {
         $logf = Join-Path $Work "logs/worker-$sid.out"
         Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "results/$sid")
         $procs[$sid] = Start-Process -FilePath 'pwsh' -PassThru -NoNewWindow -RedirectStandardOutput $logf -ArgumentList @(
-            '-NoProfile', '-File', "`"$PSCommandPath`"", '-Repo', "`"$RepoRoot`"", '-Plan', $Plan, '-Agent', $Agent, '-Jobs', $Jobs, '-Worker', $sid)
+            '-NoProfile', '-File', "`"$PSCommandPath`"", '-Repo', "`"$RepoRoot`"", '-Plan', $Plan, '-Agent', $Agent, '-Jobs', $Jobs, '-Worker', $sid, '-Checked', $checkedRev)
     }
     foreach ($sid in $batch) { $procs[$sid].WaitForExit() }
     $limited = $false; $progressed = $false

@@ -51,6 +51,8 @@ FAKE_SLEEP=0 $LOOP --jobs 2 > "$TMP/run2.out" 2>&1 || { cat "$TMP/run2.out"; fai
 git branch --list 'plan/p1' | grep -q . || fail "plan branch missing"
 for s in 01-a 02-b 03-c; do git show plan/p1:plans/p1/steps/$s.md | grep -q '^status: done' || fail "$s not done"; git show "plan/p1:$s.out" >/dev/null || fail "$s.out not merged"; done
 grep -q 'resuming step' "$RALPH_WORK/demo/p1/driver.out" || fail "no resume message"
+# this target has no plan checker: a visible notice (tests/test_target_preflight.py has the other cases)
+grep -q 'preflight: NOTICE: .* has no scripts/plan_preflight.py' "$RALPH_WORK/demo/p1/driver.out" || fail "no missing-checker notice"
 grep -q -- '--- usage: step=' "$RALPH_WORK/demo/p1/driver.out" || fail "no usage block"
 grep -q 'tokens: fresh_in=30' "$RALPH_WORK/demo/p1/driver.out" || fail "token line wrong"
 [ -z "$(git status --porcelain)" ] || fail "repo working tree dirty"

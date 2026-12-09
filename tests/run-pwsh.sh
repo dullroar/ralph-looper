@@ -34,6 +34,8 @@ LOOP=(pwsh -NoProfile -File "$HERE/ralph-looper.ps1" -Repo "$R" -Plan pw)
 echo "== 1. agent and script steps done; operator step waits (exit 12) =="
 rc=0; "${LOOP[@]}" > "$TMP/run1.out" 2>&1 || rc=$?
 [ "$rc" = 12 ] || { cat "$TMP/run1.out"; fail "exit $rc, expected 12"; }
+# this target has no plan checker: a visible notice (tests/test_target_preflight.py has the other cases)
+grep -q 'preflight: NOTICE: .* has no scripts/plan_preflight.py' "$RALPH_WORK/demo/pw/driver.out" || fail "no missing-checker notice"
 for s in 01-agent 02-script; do
   git show "plan/pw:plans/pw/steps/$s.md" | grep -q '^status: done' || { cat "$TMP/run1.out"; fail "$s not done"; }
 done

@@ -18,6 +18,8 @@
 # You can kill this script at any time. Run it again, with any agent, to continue.
 # A retained step worktree does not start again if the plan changed its contract (AMENDED STEP) or if
 # it is not eligible now (HELD STEP). See lib/resume_step.py.
+# Before a dispatch, the driver runs scripts/plan_preflight.py of the target, as committed on the plan
+# branch. A conflict or a checker error starts no worker (exit 11). See lib/target_preflight.py.
 # --reconcile moves one stopped, clean step to an amendment that is committed on the plan branch. SHA is
 # the reviewed plan head. It starts no worker. The next run resumes the step. With --verify-only it also
 # runs the gate, scope, secret and merge checks now. A failed check uses no attempt and the step stays
@@ -48,7 +50,7 @@ while [ $# -gt 0 ]; do
     --reason) reason="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
     --verify-only) VERIFY_ONLY=1; shift ;;
     --capabilities) printf '%s\n' step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced; exit 0 ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
     *) echo "ralph-looper: unknown argument '$1'" >&2; exit 2 ;;
   esac
 done
@@ -240,7 +242,7 @@ run_operator() {
   t0="$(now_ms)"; attempts="$(cat "$WORK/attempts/$sid" 2>/dev/null || echo 0)"
   rel="$(step_rel "$sid")"
   [ -d "$swt" ] && drop_worktree "$sid"
-  base="$(git -C "$REPO" rev-parse "$BRANCH")"
+  base="${CHECKED:-$(git -C "$REPO" rev-parse "$BRANCH")}"
   git -C "$REPO" show "$base:$rel" > "$WORK/spec/$sid.md" 2>/dev/null || { record_outcome setup failed; echo fail > "$WORK/results/$sid"; echo "result: $sid has no step file on $BRANCH"; return; }
   gate="$($PICK field "$WORK/spec/$sid.md" gate)"
   git -C "$REPO" worktree add -q -B "$br" "$swt" "$base" || { record_outcome setup failed; echo fail > "$WORK/results/$sid"; return; }
@@ -283,7 +285,7 @@ run_step() {
     base="$(cat "$WORK/base/$sid" 2>/dev/null)"
     [ -n "$base" ] || base="$(git -C "$REPO" merge-base "$br" "$BRANCH" 2>/dev/null)"
   else
-    base="$(git -C "$REPO" rev-parse "$BRANCH")"
+    base="${CHECKED:-$(git -C "$REPO" rev-parse "$BRANCH")}"
   fi
   if [ -z "$base" ] || ! git -C "$REPO" show "$base:$rel" > "$spec" 2>/dev/null; then
     record_outcome setup failed
@@ -442,6 +444,7 @@ iter=0 stall=0 result=0
 skip=() waiting_ops=()   # steps not to start again in this run: operator steps that wait, agents not available
 in_list() { local x="$1"; shift; for y in "$@"; do [ "$x" = "$y" ] && return 0; done; return 1; }
 notes=() amended=() said=()   # retained steps that must not start (checked again in each batch)
+session="$$-$(date +%s%N)"   # a new process checks the plan again
 while :; do
   [ -f "$WORK/PAUSE" ] && { say "PAUSE found. Run --resume."; result=10; break; }
   [ -f "$WORK/STOP" ] && { say "STOP found."; result=10; break; }
@@ -449,6 +452,13 @@ while :; do
   if [ "$MAX_USD" != 0 ] && python3 -I -c "import sys; sys.exit(0 if float('$(spent_usd)')>=float('$MAX_USD') else 1)"; then
     say "cost cap reached (\$$MAX_USD)"; result=10; break
   fi
+
+  # The checker of the target, from the plan commit, runs before any dispatch. See lib/target_preflight.py.
+  CHECKED="$(git -C "$REPO" rev-parse "refs/heads/$BRANCH")"
+  python3 -I "$HERE/lib/target_preflight.py" "$REPO" "$plan" "$WORK" "$CHECKED" "$session" "$GATE_TIMEOUT_MIN" 9>&- ||
+    { say "PREFLIGHT FAILED: no worker started. Correct the plan or the checker on $BRANCH, then run again."; result=11; break; }
+  PICK_DIR="$PLAN_DIR"
+  [ -d "$WORK/preflight/tree" ] && PICK_DIR="$WORK/preflight/tree/plans/$plan"
 
   # steps whose worktree exists and that are not done on the plan branch: resume first
   retained=()
@@ -483,10 +493,12 @@ while :; do
     skipped=("${skip[@]}" "${passed[@]}")
     while IFS= read -r line; do
       [ -n "$line" ] && batch+=("$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "$line")")
-    done < <($PICK ready "$PLAN_DIR" --max "$jobs" --active "$(IFS=,; echo "${active[*]:-}")" --skip "$(IFS=,; echo "${skipped[*]:-}")")
+    done < <($PICK ready "$PICK_DIR" --max "$jobs" --active "$(IFS=,; echo "${active[*]:-}")" --skip "$(IFS=,; echo "${skipped[*]:-}")")
   fi
+  # The plan branch moved during selection: check and select again.
+  [ "$(git -C "$REPO" rev-parse "refs/heads/$BRANCH")" = "$CHECKED" ] || continue
   if [ "${#batch[@]}" -eq 0 ]; then
-    summary="$($PICK summary "$PLAN_DIR")"; code=$?
+    summary="$($PICK summary "$PICK_DIR")"; code=$?
     say "no step to run: $summary"
     [ "$code" != 0 ] && [ "${#amended[@]}" -gt 0 ] && say "WAITING FOR AMENDMENT RECONCILIATION: ${amended[*]} (not an operator gate)"
     if [ "$code" = 0 ]; then say "ALL STEPS DONE"; result=0
