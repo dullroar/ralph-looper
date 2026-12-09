@@ -390,5 +390,53 @@ class RolloutTests(unittest.TestCase):
         self.fails("outstanding", check.check_coverage, self.cfg)
 
 
+class LintLessonTests(unittest.TestCase):
+    """Pilot finding: the target lint rejects the vendored files, so the child must exclude them."""
+
+    def test_lint_settings_commands_and_seed(self):
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        tmp = tempfile.TemporaryDirectory(prefix="rollout-lint-")
+        self.addCleanup(tmp.cleanup)
+        world = World(Path(tmp.name).resolve())
+        lint_flow = (WORKFLOW + "      - run: ruff check .\n      - run: |\n          ruff format --check .\n"
+                     "      - run: pip install ruff black\n      - run: ruff check . | tee out\n")
+        world.add("linted", {".github/workflows/test.yml": lint_flow,
+                             "pyproject.toml": "[tool.ruff]\nextend-exclude = []\n"})
+        world.add("settings-only", {"pyproject.toml": "[tool.black]\nline-length = 100\n"})
+        world.add("unrelated", {"pyproject.toml": "[tool.setuptools]\nname = 'x'\n"})
+        world.snapshot()
+        cfg = lib.Config()
+        rows = {row["name"]: row for row in render.reconcile(cfg)["rows"]}
+        facts = {name: lib.lint_facts(cfg.repos / name, row["base_sha"]) for name, row in rows.items()}
+        self.assertEqual(facts["linted"], {"configs": ["pyproject.toml"], "tools": ["ruff"],
+                                           "commands": ["ruff check .", "ruff format --check ."]})
+        self.assertEqual(facts["settings-only"], {"configs": ["pyproject.toml"], "tools": ["black"], "commands": []})
+        self.assertEqual(facts["unrelated"], {"configs": [], "tools": [], "commands": []})
+
+        linted = render.seed_for(cfg, lib.load_pin(cfg), rows["linted"])
+        step = linted["steps/03-integrate.md"].decode()
+        self.assertIn("  - pyproject.toml\n", step)
+        self.assertIn("extend-exclude", step)
+        self.assertIn("persist-credentials: false", step)
+        self.assertEqual(json.loads(linted["reference/target.json"])["lint"]["commands"],
+                         ["ruff check .", "ruff format --check ."])
+        # A target with only a settings file has no CI file to edit, so an agent step makes the change.
+        settings = render.seed_for(cfg, lib.load_pin(cfg), rows["settings-only"])
+        self.assertNotIn("agent: script", settings["steps/03-integrate.md"].decode())
+        plain = render.seed_for(cfg, lib.load_pin(cfg), rows["unrelated"])
+        self.assertIn("agent: script", plain["steps/03-integrate.md"].decode())
+        self.assertNotIn("linter settings", plain["steps/03-integrate.md"].decode())
+
+        # A recipe change replaces the numbered waves that never ran, and keeps the pilot.
+        render.render(cfg, "pilot", ["linted", "settings-only"])
+        self.assertEqual(render.render(cfg, "fleet"), ["fleet-01"])
+        before = json.loads((cfg.bundle / "bundle.json").read_text())["waves"]
+        self.assertEqual(render.render(cfg, "fleet", replace=True), ["fleet-01"])
+        after = json.loads((cfg.bundle / "bundle.json").read_text())["waves"]
+        self.assertEqual(after["pilot"], before["pilot"])
+        self.assertTrue((cfg.root / "replaced" / before["fleet-01"]["sha256"]).is_dir())
+
+
 if __name__ == "__main__":
     unittest.main()

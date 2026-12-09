@@ -15,7 +15,7 @@ evidence: ""
 
 # Verify the installed checker
 
-Run the clean fixture, both conflict fixtures, the repository plans and the driver probes. The operator passes `RALPH_RUNNER`.
+Run the clean fixture, both conflict fixtures, the repository plans and the driver probes. Run the lint commands that CI of the target runs (`lint.commands` in `reference/target.json`). Check that the settings files exclude the two vendored files. The operator passes `RALPH_RUNNER`.
 
 ## Resume notes
 

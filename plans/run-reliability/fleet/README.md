@@ -43,10 +43,19 @@ A repository is `current`, `adopt` or `outstanding`. Each `outstanding` row has 
 ```bash
 python3 plans/run-reliability/fleet/render.py render pilot
 python3 plans/run-reliability/fleet/render.py render pilot <name> <name> --replace
-python3 plans/run-reliability/fleet/render.py render fleet --size 2
+python3 plans/run-reliability/fleet/render.py render fleet --size 5
+python3 plans/run-reliability/fleet/render.py render fleet --size 5 --replace
 ```
 
-The second command is only for a different pilot choice, before the first run. `render fleet` makes numbered waves for the ready targets that have no wave. After a later reconcile, it makes catch-up waves with the next numbers.
+The second command is only for a different pilot choice, before the first run. `render fleet` makes numbered waves for the ready targets that have no wave. After a later reconcile, it makes catch-up waves with the next numbers. `--replace` for `fleet` sets aside each numbered wave that has no fanout state and renders them all again. Use it after a change of the seed. A wave that has fanout state needs `fanout.py amend` or `followup`. The pilot wave is never touched by this option.
+
+## Linters of the target
+
+The renderer reads the base of each target. It records `lint` in `reference/target.json`: the settings files (`pyproject.toml` with `[tool.ruff]`, `[tool.black]` or `[tool.isort]`, `ruff.toml`, `.flake8`, `setup.cfg`, `tox.ini`), the linters they configure and the lint commands that CI runs directly. A target with a settings file but no workflow gets an agent step for `03-integrate`, because the step edits the settings file. That file is in `touches`.
+
+The child adds the two vendored files (`scripts/plan_preflight.py`, `tests/test_plan_preflight.py`) to the exclude list of the linter. It never edits the pinned files. `check-integrate` reads each settings file for the two paths. `verify` runs the lint commands of CI. If ruff is configured, `verify` also runs `ruff check` and `ruff format --check` with `--force-exclude` on the two files, because CI can hide its lint command in a wrapper script. Without `ruff` on `PATH`, it uses `uvx ruff`.
+
+New workflow files made by the script step set `persist-credentials: false` on the checkout. A new checkout step that an agent adds gets the same setting. The workflows that exist stay as they are.
 
 Then use the [wave commands](../rollout.md#launch-and-resume). Add these two items to `run`:
 

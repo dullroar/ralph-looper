@@ -8,6 +8,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -36,6 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: python3 scripts/plan_preflight.py --all
 """
 
@@ -122,6 +126,36 @@ def check_integrate() -> None:
             fail(f"an existing workflow was removed: {path}")
     if not DOC.is_file() or "scripts/plan_preflight.py plans/" not in DOC.read_text(encoding="utf-8"):
         fail(f"{DOC} does not give the per-plan command")
+    for config in info.get("lint", {}).get("configs", []):
+        text = Path(config).read_text(encoding="utf-8") if Path(config).is_file() else ""
+        if probe.CHECKER not in text or probe.TESTS not in text:
+            fail(f"{config} does not exclude {probe.CHECKER} and {probe.TESTS} from the linter")
+
+
+def lint_results() -> dict[str, int]:
+    """Run the lint commands that CI of the target runs. A failure or a missing tool fails the step."""
+    results = {}
+    lint = target().get("lint", {})
+    commands = list(lint.get("commands", []))
+    if "ruff" in lint.get("tools", []):
+        # CI can run ruff inside a wrapper script. Lint the two vendored files directly: --force-exclude
+        # makes ruff apply the exclude list to named files, so a pass proves the exclusion.
+        files = f"{probe.CHECKER} {probe.TESTS}"
+        commands += [f"ruff check --force-exclude {files}", f"ruff format --check --force-exclude {files}"]
+    for command in commands:
+        args = shlex.split(command)
+        if args[0] == "ruff" and not shutil.which("ruff") and shutil.which("uvx"):
+            args = ["uvx", *args]
+        if args[0] in ("python", "python3"):
+            args[0] = sys.executable
+        try:
+            code, out = probe.run(args, Path.cwd(), dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        except FileNotFoundError:
+            fail(f"lint tool not found: {args[0]} (install it, then run the step again)")
+        if code != 0:
+            fail(f"the lint command of the target fails (exit {code}): {command}\n{out[-2000:]}")
+        results[command] = code
+    return results
 
 
 def verify_facts() -> dict:
@@ -130,7 +164,7 @@ def verify_facts() -> dict:
         fail("set RALPH_RUNNER to the tested driver (fanout --child-env RALPH_RUNNER)")
     check_install()
     check_integrate()
-    return {"pin": target()["pin"], "cli": probe.cli_probes(Path.cwd()),
+    return {"pin": target()["pin"], "cli": probe.cli_probes(Path.cwd()), "lint": lint_results(),
             "driver_launches": probe.driver_probes(Path.cwd(), Path(runner))}
 
 
