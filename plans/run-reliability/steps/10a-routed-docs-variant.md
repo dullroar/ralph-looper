@@ -1,6 +1,6 @@
 ---
 id: 10a-routed-docs-variant
-status: pending
+status: done
 depends_on: [09-pilot-lessons]
 touches:
   - plans/run-reliability/fleet/child.py
@@ -12,9 +12,9 @@ touches:
   - plans/run-reliability/records/pilot-lessons.md
 lane: none
 gate: python3 plans/run-reliability/fleet/test_rollout.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T15:25:22Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Support targets with the routed-docs context layout

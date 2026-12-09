@@ -57,6 +57,22 @@ The child adds the two vendored files (`scripts/plan_preflight.py`, `tests/test_
 
 New workflow files made by the script step set `persist-credentials: false` on the checkout. A new checkout step that an agent adds gets the same setting. The workflows that exist stay as they are.
 
+## Targets with routed docs
+
+Some targets use an older context layout. They have `scripts/build_context_indexes.py`. Each routed Markdown file needs front matter with `gist: "Read when: ..."`. The builder writes the index between the markers of `docs/README.md` (or `README.md`). The renderer detects this layout at the base and records `routed` (`builder`, `indexes`, `doc_index`) in `reference/target.json`. For this layout:
+
+- `child.py integrate` writes `docs/plan-preflight.md` with the front matter, then runs the builder in write mode.
+- `child.py check-integrate` fails if the document has no front matter of this form, or if `build_context_indexes.py --check` fails.
+- `03-integrate` has `doc_index` in `touches`. The agent step also tells the agent to run the builder.
+- The template layout (`scripts/build_indexes.py`) does not change.
+
+To fix children that stopped as `blocked` at `03-integrate` (the operator does this, never an agent):
+
+1. Render the new seed again: `render.py render fleet --replace` for waves without fanout state. For a wave with fanout state, go to the next step.
+2. In each blocked child plan branch, copy the new `tools/child.py` and `reference/target.json` (it has `routed`) from the new seed. Put the new `touches` of the step `03-integrate` in the step file (add `doc_index`). Remove `docs/plan-preflight.md` if the child left it without front matter. Commit on `plan/adopt-plan-preflight`.
+3. Record the commit: `python3 lib/fanout.py amend --plan-dir "$plan_bundle" --wave "$wave" --repo <name> --commit <sha> --reason "routed docs layout"`.
+4. Set the step back to `pending` and run the wave again.
+
 Then use the [wave commands](../rollout.md#launch-and-resume). Add these two items to `run`:
 
 ```bash

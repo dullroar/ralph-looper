@@ -180,8 +180,17 @@ def seed_for(cfg: lib.Config, pin: dict, row: dict) -> dict[str, bytes]:
 
     scripts_index = ["scripts/AGENTS.md"] if info["index_builder"] else []
     docs_index = ["docs/README.md"] if route != "script" else []
+    routed = lib.routed_layout(cfg.repos / row["name"], row["base_sha"])
+    if routed["builder"]:
+        # The builder lists the document in the nearest marked README. Without a marked README, nothing changes.
+        docs_index = [routed["doc_index"]] if routed["doc_index"] else []
     values = {
         "WORKFLOW": workflow, "EXTRA_GATE": extra,
+        "ROUTED_STEP": (f"- This repository routes its documents. `docs/plan-preflight.md` must start with front "
+                        f"matter that has the line `gist: \"Read when: ...\"`. After you write it, run "
+                        f"`python3 {routed['builder']}` to rebuild the index"
+                        + (f" `{routed['doc_index']}`" if routed["doc_index"] else "") + ".\n")
+        if routed["builder"] else "",
         "AUDIT_TOUCHES": touches(f"{plan}/records/audit.json", f"{plan}/steps/01-audit.md", *indexes),
         "INSTALL_TOUCHES": touches(lib.probe.CHECKER, lib.probe.TESTS, f"{lib.probe.FIXTURES}/**",
                                    f"{plan}/steps/02-install.md", *scripts_index, *indexes),
@@ -207,7 +216,7 @@ def seed_for(cfg: lib.Config, pin: dict, row: dict) -> dict[str, bytes]:
         payload[path] = {"stored": stored, "sha256": entry["sha256"]}
     files["reference/target.json"] = (json.dumps(
         {"pin": pin["commit"], "base_sha": row["base_sha"], "workflow": workflow,
-         "workflows": info["workflows"], "context_check": info["context_check"],
+         "workflows": info["workflows"], "context_check": info["context_check"], "routed": routed,
          "checker_before": info["checker"], "lint": lint, "payload": payload}, indent=2, sort_keys=True) + "\n").encode()
     return files
 
