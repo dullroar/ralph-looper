@@ -1,6 +1,6 @@
 ---
 id: 00b-pwsh-baseline
-status: pending
+status: blocked
 depends_on: []
 touches:
   - ralph-looper.ps1
