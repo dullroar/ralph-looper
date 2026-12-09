@@ -1,6 +1,6 @@
 ---
 id: 04-resume-amendment
-status: pending
+status: done
 depends_on: [02-explain-batch, 03-attempt-results]
 touches:
   - ralph-looper
@@ -12,9 +12,9 @@ touches:
   - lib/resume_step.py
 lane: none
 gate: python3 tests/test_resume_amendment.py && bash tests/run.sh && command -v pwsh && bash tests/run-pwsh.sh
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T02:11:02Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Detect an amended step before redispatch
