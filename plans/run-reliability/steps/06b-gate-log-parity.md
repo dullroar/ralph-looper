@@ -1,15 +1,15 @@
 ---
 id: 06b-gate-log-parity
-status: pending
+status: done
 depends_on: [06-replay]
 touches:
   - ralph-looper.ps1
   - tests/run-pwsh.sh
 lane: none
 gate: command -v pwsh && bash tests/run-pwsh.sh && bash tests/run.sh && python3 tests/test_long_run.py && python3 tests/test_target_preflight.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T03:26:03Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Keep all gate output in one log in the PowerShell driver
