@@ -1,6 +1,6 @@
 ---
 id: 11-coverage
-status: pending
+status: blocked
 depends_on: [10-fleet]
 touches:
   - plans/run-reliability/records/preflight-coverage.md
