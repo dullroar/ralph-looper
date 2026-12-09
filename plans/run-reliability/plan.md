@@ -22,9 +22,10 @@ An orchestrator acting within the approved goal can add or split repair steps, a
 
 | Step | Deliverable | Depends on |
 | --- | --- | --- |
+| [00-pwsh-baseline](steps/00-pwsh-baseline.md) | Repair: the existing PowerShell driver passes `tests/run-pwsh.sh` (added by the orchestrator) | None |
 | [01-planner-guide](steps/01-planner-guide.md) | A planner worksheet and a worked example that runs with today’s picker | None |
 | [02-explain-batch](steps/02-explain-batch.md) | Read-only batch preview with reasons and tests against the picker | None |
-| [03-attempt-results](steps/03-attempt-results.md) | Durable attempt outcomes and correct gate exit information | None |
+| [03-attempt-results](steps/03-attempt-results.md) | Durable attempt outcomes and correct gate exit information | 00 |
 | [03b-report](steps/03b-report.md) | Counts of merges, retries and unknown outcomes in mixed ledgers | 03 |
 | [04-resume-amendment](steps/04-resume-amendment.md) | Detect a stale retained contract before dispatch | 02, 03 |
 | [04b-reconcile](steps/04b-reconcile.md) | Preserve committed work through an authorized amendment | 04 |
@@ -43,7 +44,7 @@ This plan is the parent. After the runner replay passes, it uses the existing fa
 
 ## Parallelism
 
-The first three steps own disjoint files. Start with two jobs. Step 03 runs both shell suites. Measure wall time with that load before increasing jobs. After step 03 merges, the report can run alongside step 04. Steps 04, 04b and 04c change the drivers in sequence. Step 05 owns shared navigation and the worker prompt. Step 06 tests the merged result. Start the pilot with two child loops and one worker per child. Use pilot timings to set fleet wave size.
+Steps 00, 01 and 02 own disjoint files and run together. Only step 00 runs the shell suites. Step 03 waits for step 00, because the PowerShell suite did not pass at the start (see the step 00 file). Step 03 runs both shell suites. Measure wall time with that load before increasing jobs. After step 03 merges, the report can run alongside step 04. Steps 04, 04b and 04c change the drivers in sequence. Step 05 owns shared navigation and the worker prompt. Step 06 tests the merged result. Start the pilot with two child loops and one worker per child. Use pilot timings to set fleet wave size.
 
 ## Start and resume
 
