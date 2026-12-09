@@ -26,4 +26,4 @@ evidence: ""
 
 ## Resume notes
 
-(none)
+Gate passed locally. The `check` job of `context.yml` now runs `python3 scripts/plan_preflight.py --all`. The index refresh changed no line endings and no file.
