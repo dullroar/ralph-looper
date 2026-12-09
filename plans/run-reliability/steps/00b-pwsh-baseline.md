@@ -66,3 +66,11 @@ Second check (a later worker, at revision `d152f77`):
 - `env -u AGENT_CMD_CLAUDE bash tests/run.sh`: PASS.
 - The permission mode denied `command -v pwsh` as a separate call. The PowerShell cases ran, so `pwsh` is installed.
 - The exact gate did not run. The step is blocked until the orchestrator makes one of the two changes above.
+
+Third check (a later worker, at revision `f8b3e8a`):
+
+- `AGENT_CMD_CLAUDE` is still set. The plan branch at `61db5eb` has no amendment for this step.
+- `env -u AGENT_CMD_CLAUDE bash tests/run-pwsh.sh`: PASS.
+- `env -u AGENT_CMD_CLAUDE bash tests/run.sh`: PASS.
+- The exact gate did not run, for the same reason. No code changed.
+- Do not start another attempt before one of the two changes above. Another worker cannot remove the blocker.
