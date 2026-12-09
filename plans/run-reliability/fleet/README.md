@@ -98,6 +98,14 @@ The owner can record decisions in `operator/owner-decisions.json` (outside Git, 
 | --- | --- |
 | `adopt-with-active-plan` | A target whose active plans are all in `plans` is `adopt`, not busy. The row keeps `active_plans` and sets `decision`. The other rules still apply. |
 | `add-to-pilot` | Allows `render.py render pilot --add <name>`. The command appends the target to the pilot wave, also after a run. It refuses a target that is not `adopt` or is in a wave. The old wave file and digest stay in `bundle.json` (`history`) and `replaced/`. |
+| `exclude` | Gives an archived repository the disposition `excluded`, with the `reason` of the decision. `reconcile` fails if the row is not archived in the snapshot. If a later `--refreeze` finds the row not archived, the row is classified again. |
+
+An `exclude` record looks like this: `{"repo_id": 1, "name": "<repo>", "kind": "exclude", "reason": "<text>", "decided_by": "owner", "date": "YYYY-MM-DD"}`.
+
+An excluded repository stays in the inventory, so the denominator does not change. `inventory`, `prepared-fleet` and `coverage` count `excluded` as a separate group. The `coverage` gate passes when every row is `current` or `excluded` by a valid decision. It prints the counts `current` (`newly adopted`, `already current`), `excluded` and `outstanding`, then one fixed label:
+
+- Nothing excluded: `full fleet coverage`
+- One or more excluded: `coverage: complete for N of M repositories; K excluded by owner decision`
 
 Both gates accept a pilot of three only when an `add-to-pilot` decision names each added target. Without it, the limit is two. Fanout then provisions the new row and reuses the verified children.
 

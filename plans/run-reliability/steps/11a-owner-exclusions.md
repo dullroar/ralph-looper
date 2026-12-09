@@ -1,6 +1,6 @@
 ---
 id: 11a-owner-exclusions
-status: pending
+status: done
 depends_on: [10-fleet]
 touches:
   - plans/run-reliability/fleet/render.py
@@ -10,9 +10,9 @@ touches:
   - plans/run-reliability/fleet/README.md
 lane: none
 gate: python3 plans/run-reliability/fleet/test_rollout.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T16:13:12Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Accept an owner exclusion of an archived repository

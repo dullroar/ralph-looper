@@ -638,6 +638,105 @@ class CiTriggerTests(unittest.TestCase):
         self.assertIn("agent: script", plain)
 
 
+class ExclusionTests(unittest.TestCase):
+    """Owner decision: an archived repository can be excluded on the record. The denominator stays."""
+
+    def setUp(self):
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        tmp = tempfile.TemporaryDirectory(prefix="rollout-exclude-")
+        self.addCleanup(tmp.cleanup)
+        self.world = World(Path(tmp.name).resolve())
+        self.world.add("current", {**self.world.files, ".github/workflows/ci.yml":
+                                   WORKFLOW + "      - run: python3 scripts/plan_preflight.py --all\n"})
+        self.world.add("old", {}, archived=True)
+        self.world.add("older", {}, archived=True)
+        self.world.snapshot()
+        self.cfg = lib.Config()
+
+    def decide(self, *names, kind="exclude"):
+        ids = {row["name"]: row["id"] for row in self.world.rows}
+        records = [{"repo_id": ids[n], "name": n, "kind": kind, "reason": f"archived: {n}",
+                    "decided_by": "owner", "date": "2000-01-01"} for n in names]
+        self.cfg.decisions.parent.mkdir(parents=True, exist_ok=True)
+        self.cfg.decisions.write_text(json.dumps({"schema": 1, "decisions": records}))
+
+    def freeze(self):
+        return {r["name"]: r for r in render.reconcile(self.cfg, refreeze=True)["rows"]}
+
+    def final(self, observed="2000-01-02T00:00:00Z"):
+        self.world.snapshot(observed, "owner-inventory-final.json")
+
+    def fails(self, pattern, function, *args):
+        with self.assertRaisesRegex(lib.RolloutError, pattern):
+            function(*args)
+
+    def test_label_wording(self):
+        self.assertEqual(lib.coverage_label(5, 0), "full fleet coverage")
+        self.assertEqual(lib.coverage_label(5, 2),
+                         "coverage: complete for 3 of 5 repositories; 2 excluded by owner decision")
+
+    def test_excluded_archived_row_passes_and_is_counted_apart(self):
+        rows = self.freeze()
+        self.assertEqual((rows["old"]["disposition"], rows["old"]["reason"]), ("outstanding", "archived"))
+        self.decide("old", "older")
+        rows = self.freeze()
+        for name in ("old", "older"):
+            self.assertEqual((rows[name]["disposition"], rows[name]["reason"], rows[name]["decision"]),
+                             ("excluded", f"archived: {name}", "exclude"))
+        self.assertEqual(len(rows), 3)  # the denominator does not change
+        self.assertIn("current 1, adopt 0, excluded 2, outstanding 0", check.check_inventory(self.cfg))
+        self.assertIn("'excluded': 2", check.check_prepared(self.cfg))
+        self.final()
+        out = check.check_coverage(self.cfg)
+        self.assertIn("current 1 (newly adopted 0, already current 1), excluded 2, outstanding 0", out)
+        self.assertTrue(out.endswith("coverage: complete for 1 of 3 repositories; 2 excluded by owner decision"))
+        self.assertNotIn("full fleet coverage", out)
+        # One exclusion is not enough: the other archived row stays outstanding.
+        self.decide("old")
+        self.freeze()
+        self.fails("outstanding .*\n.*older: outstanding \\(archived\\)", check.check_coverage, self.cfg)
+        # The gate needs the decision.
+        self.decide("old", "older")
+        self.freeze()
+        self.cfg.decisions.unlink()
+        self.fails("excluded without a valid owner decision", check.check_inventory, self.cfg)
+
+    def test_full_fleet_coverage_without_exclusions(self):
+        self.world.rows = [r for r in self.world.rows if r["name"] == "current"]
+        self.world.snapshot()
+        self.freeze()
+        self.final()
+        out = check.check_coverage(self.cfg)
+        self.assertTrue(out.endswith("\nfull fleet coverage"), out)
+        self.assertNotIn("excluded by owner decision", out)
+
+    def test_exclusion_of_a_row_that_is_not_archived_is_an_error(self):
+        self.decide("current")
+        self.fails("not archived", render.reconcile, self.cfg, False, True)
+        self.decide("old", kind="add-to-pilot")  # other kinds keep their rules
+        self.assertEqual(self.freeze()["old"]["disposition"], "outstanding")
+
+    def test_a_row_that_becomes_unarchived_is_classified_again(self):
+        self.decide("old")
+        self.assertEqual(self.freeze()["old"]["disposition"], "excluded")
+        next(r for r in self.world.rows if r["name"] == "old")["archived"] = False
+        self.world.snapshot()
+        row = self.freeze()["old"]
+        self.assertNotEqual(row["disposition"], "excluded")
+        self.assertEqual(row["decision"], "")
+        # Only the earlier freeze allows this. A new freeze from scratch rejects the stale decision.
+        shutil.rmtree(self.cfg.root)
+        self.fails("not archived", render.reconcile, self.cfg, False, True)
+
+    def test_coverage_rejects_a_row_that_was_unarchived_after_the_freeze(self):
+        self.decide("old", "older")
+        self.freeze()
+        next(r for r in self.world.rows if r["name"] == "old")["archived"] = False
+        self.final()
+        self.fails("old: outstanding \\(no longer archived", check.check_coverage, self.cfg)
+
+
 def child_module():
     import child
     return child

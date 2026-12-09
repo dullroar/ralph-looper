@@ -8,6 +8,7 @@ Commands:
   reconcile [--operator] [--refreeze]
                          Freeze one disposition for each repository identity. Without --operator, it
                          reads remotes with no credential. --operator uses the credentials of the operator.
+                         An `exclude` owner decision gives an archived repository the disposition `excluded`.
   render pilot [NAME ...] [--replace]
                             Render the pilot wave (two targets by default). --replace sets aside a
                             pilot wave that has no fanout state.
@@ -63,7 +64,8 @@ def registry_names(path: Path) -> set[str]:
 
 
 def classify(cfg: lib.Config, pin: dict, repo: dict, clones: list[Path], operator: bool,
-             allowed_plans: dict[int, set[str]] | None = None) -> dict:
+             allowed_plans: dict[int, set[str]] | None = None,
+             excluded: dict[int, str] | None = None) -> dict:
     row = {k: repo[k] for k in ("id", "name", "full_name", "visibility", "default_branch", "archived")}
     canonical = cfg.repos / repo["name"]
     row.update(base_sha="", base_source="", aliases=[p.name for p in clones if p != canonical],
@@ -74,6 +76,9 @@ def classify(cfg: lib.Config, pin: dict, repo: dict, clones: list[Path], operato
         return row
 
     if repo["archived"]:
+        if repo["id"] in (excluded or {}):
+            row.update(disposition="excluded", reason=excluded[repo["id"]], decision="exclude")
+            return row
         return outstanding("archived")
     if not clones:
         return outstanding("missing clone: stage a clean clone")
@@ -127,8 +132,20 @@ def reconcile(cfg: lib.Config, operator: bool = False, refreeze: bool = False) -
         return lib.load(cfg.inventory, "frozen inventory")
     decisions = lib.load_decisions(cfg, snapshot)
     allowed = {d["repo_id"]: set(d["plans"]) for d in decisions if d["kind"] == "adopt-with-active-plan"}
+    # An exclusion is valid for an archived row only. A row that an earlier freeze excluded and that is not
+    # archived any more is classified again. Any other exclusion of a row that is not archived is an error.
+    archived = {r["id"] for r in snapshot["repositories"] if r["archived"]}
+    before = {r["id"] for r in lib.load(cfg.inventory, "frozen inventory")["rows"]
+              if r.get("disposition") == "excluded"} if cfg.inventory.is_file() else set()
+    excluded = {}
+    for d in decisions:
+        if d["kind"] == "exclude":
+            require(d["repo_id"] in archived or d["repo_id"] in before,
+                    f"owner decision record: {d['name']} is not archived, so it cannot be excluded")
+            if d["repo_id"] in archived:
+                excluded[d["repo_id"]] = d["reason"]
     clones = find_clones(cfg)
-    rows = [classify(cfg, pin, repo, clones.get(repo["full_name"].lower(), []), operator, allowed)
+    rows = [classify(cfg, pin, repo, clones.get(repo["full_name"].lower(), []), operator, allowed, excluded)
             for repo in sorted(snapshot["repositories"], key=lambda r: r["id"])]
     names = {r["name"] for r in rows}
     registry = registry_names(cfg.registry)

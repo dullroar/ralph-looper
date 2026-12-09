@@ -134,7 +134,20 @@ def read_snapshot(path: Path) -> dict:
     return data
 
 
-DECISION_KINDS = ("adopt-with-active-plan", "add-to-pilot")
+DECISION_KINDS = ("adopt-with-active-plan", "add-to-pilot", "exclude")
+
+
+def coverage_label(total: int, excluded: int) -> str:
+    """The fixed wording of a passing coverage result. A record copies it."""
+    if not excluded:
+        return "full fleet coverage"
+    return (f"coverage: complete for {total - excluded} of {total} repositories; "
+            f"{excluded} excluded by owner decision")
+
+
+def exclusion_of(decisions: list[dict], repo_id: int) -> dict | None:
+    """The exclude decision of one repository, if any."""
+    return next((d for d in decisions if d["kind"] == "exclude" and d["repo_id"] == repo_id), None)
 
 
 def load_decisions(cfg: Config, snapshot: dict) -> list[dict]:
