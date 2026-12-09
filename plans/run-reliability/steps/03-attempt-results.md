@@ -1,6 +1,6 @@
 ---
 id: 03-attempt-results
-status: pending
+status: done
 depends_on: [00b-pwsh-baseline]
 touches:
   - lib/usage.py
@@ -12,9 +12,9 @@ touches:
   - tests/run-pwsh.sh
 lane: none
 gate: python3 tests/test_report.py && bash tests/run.sh && command -v pwsh && bash tests/run-pwsh.sh
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T02:04:17Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Record why an attempt ended and what it merged
