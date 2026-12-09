@@ -32,6 +32,7 @@ An orchestrator acting within the approved goal can add or split repair steps, a
 | [04c-target-preflight](steps/04c-target-preflight.md) | Invoke the committed target checker on launch, resume and plan changes | 04b |
 | [05-orchestrator-guide](steps/05-orchestrator-guide.md) | A restart and amendment runbook exercised from a fresh checkout | 01, 03b, 04c |
 | [06-replay](steps/06-replay.md) | Independent integrated replay, parity and before/after evidence | 05 |
+| [06b-gate-log-parity](steps/06b-gate-log-parity.md) | Follow-up: the PowerShell driver keeps gate stderr in the named gate log (added by the orchestrator) | 06 |
 | [07-prepare-rollout](steps/07-prepare-rollout.md) | Reconcile the owner inventory, pin the template, and prepare child seeds and verification | 06 |
 | [08-pilot](steps/08-pilot.md) | Run and publish the pilot children and verify their default branches | 07 |
 | [09-pilot-lessons](steps/09-pilot-lessons.md) | Apply what the pilot found and assign every remaining target | 08 |
