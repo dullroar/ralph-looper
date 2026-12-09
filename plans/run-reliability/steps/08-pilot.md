@@ -1,15 +1,15 @@
 ---
 id: 08-pilot
-status: pending
+status: done
 depends_on: [07b-owner-pilot-change]
 touches:
   - plans/run-reliability/steps/08-pilot.md
 lane: none
 agent: operator
 gate: python3 plans/run-reliability/fleet/check_rollout.py wave pilot
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: operator
+claimed_at: "2026-12-09T14:10:54Z"
+evidence: gate passed 2026-12-09 (operator step, driver-verified)
 ---
 
 # Run and publish the pilot child loops
