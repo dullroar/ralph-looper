@@ -58,3 +58,11 @@ The code work is complete. One problem remains for the orchestrator.
 - Thus the exact gate, run with that variable, can start real agents (cost) and can fail. The worker did not run it that way.
 - Smallest proposed change: add `tests/run.sh` to `touches` and add the line `unset ${!AGENT_CMD_@} LOCAL_AGENT_CMD` near its top. As an alternative, start the loop without `AGENT_CMD_CLAUDE`.
 - Do the same check for later steps that run these suites.
+
+Second check (a later worker, at revision `d152f77`):
+
+- `AGENT_CMD_CLAUDE` is still set in the launch environment. `tests/run.sh` still does not unset it.
+- `env -u AGENT_CMD_CLAUDE bash tests/run-pwsh.sh`: PASS.
+- `env -u AGENT_CMD_CLAUDE bash tests/run.sh`: PASS.
+- The permission mode denied `command -v pwsh` as a separate call. The PowerShell cases ran, so `pwsh` is installed.
+- The exact gate did not run. The step is blocked until the orchestrator makes one of the two changes above.
