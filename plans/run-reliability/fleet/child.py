@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -29,6 +30,7 @@ python3 scripts/plan_preflight.py plans/<plan>
 
 CI runs `python3 scripts/plan_preflight.py --all`. Exit 0 is a pass. Exit 1 is a conflict.
 """
+ROUTED_DOC_HEAD = '---\ngist: "Read when: you run or change the plan preflight checker of this repository."\n---\n\n'
 WORKFLOW_TEXT = """name: plan-preflight
 on: [pull_request, push]
 permissions:
@@ -59,6 +61,19 @@ def digest(path: Path) -> str:
 def indexes() -> None:
     if Path("scripts/build_indexes.py").is_file():
         subprocess.run([sys.executable, "scripts/build_indexes.py"], check=True)
+
+
+def routed_builder() -> str:
+    """The index builder of the routed-docs layout, or an empty string for any other layout."""
+    return target().get("routed", {}).get("builder", "")
+
+
+def routed_gist_ok(text: str) -> bool:
+    """True if the text starts with front matter that has the line `gist: "Read when: ..."`."""
+    if not text.startswith("---\n") or "\n---" not in text[4:]:
+        return False
+    block = text[4:text.find("\n---", 4)]
+    return any(re.fullmatch(r"gist:\s*([\"']?)Read when: \S.*\1", line.strip()) for line in block.splitlines())
 
 
 def record(name: str, data: dict) -> None:
@@ -112,8 +127,12 @@ def integrate() -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(WORKFLOW_TEXT, encoding="utf-8")
     DOC.parent.mkdir(parents=True, exist_ok=True)
-    DOC.write_text(DOC_TEXT, encoding="utf-8")
+    builder = routed_builder()
+    DOC.write_text(ROUTED_DOC_HEAD + DOC_TEXT if builder else DOC_TEXT, encoding="utf-8")
     indexes()
+    if builder:
+        # Write mode: the builder adds the document to the routed index.
+        subprocess.run([sys.executable, builder], check=True)
 
 
 def check_integrate() -> None:
@@ -126,6 +145,12 @@ def check_integrate() -> None:
             fail(f"an existing workflow was removed: {path}")
     if not DOC.is_file() or "scripts/plan_preflight.py plans/" not in DOC.read_text(encoding="utf-8"):
         fail(f"{DOC} does not give the per-plan command")
+    builder = routed_builder()
+    if builder:
+        if not routed_gist_ok(DOC.read_text(encoding="utf-8")):
+            fail(f'{DOC} needs front matter with the line gist: "Read when: ..."')
+        if subprocess.run([sys.executable, builder, "--check"]).returncode != 0:
+            fail(f"{builder} --check fails: rebuild the routed index with {builder}")
     for config in info.get("lint", {}).get("configs", []):
         text = Path(config).read_text(encoding="utf-8") if Path(config).is_file() else ""
         if probe.CHECKER not in text or probe.TESTS not in text:

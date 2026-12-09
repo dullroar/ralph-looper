@@ -223,6 +223,29 @@ def delivered(repo: Path, commit: str, pin: dict) -> dict:
             "index_builder": "scripts/build_indexes.py" in scripts}
 
 
+ROUTED_BUILDER = "scripts/build_context_indexes.py"
+ROUTED_MARKER = "<!-- BEGIN GENERATED CONTEXT INDEX -->"
+ROUTED_SKIP = {".git", ".venv", "node_modules", "build", "dist", "__pycache__", ".hypothesis"}
+
+
+def routed_layout(repo: Path, commit: str) -> dict:
+    """The routed-docs layout: a builder that reads `gist: "Read when: ..."` and writes the README indexes.
+
+    `indexes` are all README files with the marker. `doc_index` is the one that lists docs/plan-preflight.md:
+    the nearest README above it that has the marker (empty if none).
+    """
+    if ROUTED_BUILDER not in files_at(repo, commit, "scripts"):
+        return {"builder": "", "indexes": [], "doc_index": ""}
+    indexes = []
+    for path, oid in files_at(repo, commit).items():
+        if Path(path).name == "README.md" and not ROUTED_SKIP & set(Path(path).parts) \
+                and ROUTED_MARKER in blob(repo, oid).decode("utf-8", "replace"):
+            indexes.append(path)
+    indexes.sort()
+    doc_index = next((p for p in ("docs/README.md", "README.md") if p in indexes), "")
+    return {"builder": ROUTED_BUILDER, "indexes": indexes, "doc_index": doc_index}
+
+
 LINT_CONFIGS = {  # file -> text that shows a linter setting (None: the file name is enough)
     "ruff.toml": None, ".ruff.toml": None, ".flake8": None,
     "pyproject.toml": re.compile(r"^\[tool\.(ruff|black|isort|flake8)\b", re.M),

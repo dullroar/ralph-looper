@@ -438,5 +438,104 @@ class LintLessonTests(unittest.TestCase):
         self.assertTrue((cfg.root / "replaced" / before["fleet-01"]["sha256"]).is_dir())
 
 
+ROUTED_BUILDER = '''
+import sys
+from pathlib import Path
+BEGIN, END = "<!-- BEGIN GENERATED CONTEXT INDEX -->", "<!-- END GENERATED CONTEXT INDEX -->"
+check = "--check" in sys.argv
+root = Path.cwd()
+bad = stale = False
+for readme in sorted(root.rglob("README.md")):
+    text = readme.read_text()
+    if BEGIN not in text:
+        continue
+    head, rest = text.split(BEGIN, 1)
+    tail = rest.split(END, 1)[1]
+    lines = []
+    for path in sorted(readme.parent.rglob("*.md")):
+        if path.name == "README.md":
+            continue
+        body = path.read_text()
+        gist = [l[5:].strip().strip('"') for l in body.split("---")[1].splitlines() if l.startswith("gist:")] \\
+            if body.startswith("---\\n") else []
+        if not gist:
+            print(f"ERROR {path}: missing gist front matter")
+            bad = True
+            continue
+        rel = path.relative_to(readme.parent).as_posix()
+        lines.append(f"* [{rel}](./{rel}).\\n  {gist[0]}")
+    new = f"{head}{BEGIN}\\n\\n" + "\\n".join(lines) + f"\\n\\n{END}{tail}"
+    if new != text:
+        stale = True
+        if not check:
+            readme.write_text(new)
+sys.exit(1 if bad or (check and stale) else 0)
+'''
+ROUTED_CHECK = "import subprocess, sys\nsys.exit(subprocess.run([sys.executable, 'scripts/build_context_indexes.py', '--check']).returncode)\n"
+
+
+class RoutedDocsTests(unittest.TestCase):
+    """Fleet finding: a target that routes its documents needs front matter and a rebuilt index."""
+
+    def test_routed_layout_old_seed_fails_and_new_seed_passes(self):
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        tmp = tempfile.TemporaryDirectory(prefix="rollout-routed-")
+        self.addCleanup(tmp.cleanup)
+        world = World(Path(tmp.name).resolve())
+        marked = "# Docs\n\n<!-- BEGIN GENERATED CONTEXT INDEX -->\n\n<!-- END GENERATED CONTEXT INDEX -->\n"
+        world.add("routed", {"scripts/build_context_indexes.py": ROUTED_BUILDER,
+                             "scripts/check_context.py": ROUTED_CHECK, "docs/README.md": marked})
+        world.add("template-layout", {"scripts/check_context.py": "pass\n"})
+        world.snapshot()
+        cfg = lib.Config()
+        rows = {row["name"]: row for row in render.reconcile(cfg)["rows"]}
+        repo = cfg.repos / "routed"
+        facts = lib.routed_layout(repo, rows["routed"]["base_sha"])
+        self.assertEqual(facts, {"builder": "scripts/build_context_indexes.py", "indexes": ["docs/README.md"],
+                                 "doc_index": "docs/README.md"})
+        self.assertEqual(lib.routed_layout(cfg.repos / "template-layout", rows["template-layout"]["base_sha"]),
+                         {"builder": "", "indexes": [], "doc_index": ""})
+
+        seed = render.seed_for(cfg, lib.load_pin(cfg), rows["routed"])
+        step = seed["steps/03-integrate.md"].decode()
+        self.assertIn("agent: script", step)
+        self.assertIn("  - docs/README.md\n", step)
+        self.assertEqual(json.loads(seed["reference/target.json"])["routed"], facts)
+        other = render.seed_for(cfg, lib.load_pin(cfg), rows["template-layout"])
+        self.assertNotIn("  - docs/README.md\n", other["steps/03-integrate.md"].decode())
+        self.assertNotIn("routes its documents", other["steps/03-integrate.md"].decode())
+
+        def run(*args):
+            return subprocess.run([sys.executable, *args], cwd=repo, capture_output=True, text=True)
+
+        child = str(FLEET / "child.py")
+        for name, data in seed.items():
+            if name == "reference/target.json":
+                path = repo / "plans" / lib.CHILD / name
+                path.parent.mkdir(parents=True)
+                path.write_bytes(data)
+        # The new seed writes the front matter and rebuilds the index.
+        proc = run(child, "integrate")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        # The old seed: a document with no front matter fails the check of the target.
+        (repo / "docs/plan-preflight.md").write_text(
+            "# Plan preflight\n\npython3 scripts/plan_preflight.py plans/<plan>\n")
+        self.assertNotEqual(run("scripts/check_context.py").returncode, 0)
+        self.assertIn("front matter", run(child, "check-integrate").stderr)
+        proc = run(child, "integrate")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(run("scripts/check_context.py").returncode, 0)
+        self.assertIn("plan-preflight.md", (repo / "docs/README.md").read_text())
+        self.assertTrue((repo / "docs/plan-preflight.md").read_text().startswith('---\ngist: "Read when: '))
+        # The gate of the step needs the CI workflow too, so only the doc part runs here.
+        done = run(child, "check-integrate")
+        self.assertNotIn("front matter", done.stderr)
+        # A stale index or a wrong gist form fails the check.
+        (repo / "docs/plan-preflight.md").write_text(
+            '---\ngist: "Plan preflight"\n---\n\npython3 scripts/plan_preflight.py plans/<plan>\n')
+        self.assertIn("front matter", run(child, "check-integrate").stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
