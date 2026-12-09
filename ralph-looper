@@ -116,16 +116,18 @@ override_for() {
 can_run() { agent_known "$1" && { override_for "$1" >/dev/null || agent_available "$1"; }; }
 cmd_for() { override_for "$1" || agent_cmd "$1"; }
 
-ledger_script() {  # ledger_script STEP RC SECONDS TIER ATTEMPT : a ledger line for a script step (no model)
+ledger_script() {  # ledger_script STEP RC SECONDS TIER ATTEMPT ATTEMPT_ID : a ledger line for a script step (no model)
   python3 -I - "$LEDGER" "$@" <<'PY'
 import json, sys, time
-ledger, step, rc, secs, tier, attempt = sys.argv[1:7]
+ledger, step, rc, secs, tier, attempt, attempt_id = sys.argv[1:8]
 rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "step": step, "agent": "script",
        "route": "script", "attempt": int(attempt), "gate": "none",
        "exit_code": int(rc), "seconds": int(secs), "tier": tier, "model_requested": "", "effort_requested": "",
        "cost_usd": 0.0, "cost_est_usd": 0.0, "ai_credits": 0, "tok_fresh_in": 0, "tok_cache_read": 0,
        "tok_cache_write": 0, "tok_out": 0, "tok_reasoning": 0, "api_calls": 0, "model_reported": "",
        "models_all": [], "model_mismatch": False, "usage_limited": False}
+if attempt_id:
+    rec["attempt_id"] = attempt_id
 with open(ledger, "a", encoding="utf-8") as f:
     f.write(json.dumps(rec) + "\n")
 PY
@@ -147,7 +149,50 @@ drop_worktree() {  # drop_worktree SID : remove the step worktree, its branch an
 
 record_gate() {  # record_gate pass|fail : a short ledger line for the gate result (uses the locals of run_step)
   python3 -I "$HERE/lib/usage.py" --record-gate "$1" --ledger "$LEDGER" --step "$sid" --route "$exe" \
-    --attempt "$((attempts+1))" > /dev/null 2>&1 || true
+    --attempt "$((attempts+1))" --attempt-id "$aid" > /dev/null 2>&1 || true
+}
+
+# ---- attempt records. These functions use the locals of run_step or run_operator. ----
+now_ms() { date +%s%3N; }
+timed_out() {  # timed_out RC START_MS LIMIT_MINUTES -> prints true or false
+  if [ "$1" = 124 ] && awk -v e="$(( $(now_ms) - $2 ))" -v m="$3" 'BEGIN{exit !(m > 0 && e >= m * 60000)}'; then
+    echo true
+  else
+    echo false
+  fi
+}
+record_start() {  # record_start : write the start record and set aid. Call it just before a worker starts.
+  launched=true
+  aid="$(python3 -I "$HERE/lib/usage.py" --record start --ledger "$LEDGER" --step "$sid" --route "$exe" \
+    --attempt "$((attempts+1))" 2>/dev/null)"
+}
+record_outcome() {  # record_outcome STAGE DISPOSITION : the terminal record. Empty facts stay unknown (null).
+  local -a a=(--record outcome --ledger "$LEDGER" --step "$sid" --route "$exe" --attempt "$((attempts+1))"
+              --attempt-id "$aid" --launched "$launched" --stage "$1" --disposition "$2" --gate "$gate_state"
+              --elapsed "$(( ($(now_ms) - t0) / 1000 ))")
+  [ -n "$worker_exit" ] && a+=(--worker-exit "$worker_exit" --worker-timeout "$worker_timeout")
+  [ -n "$gate_exit" ] && a+=(--gate-exit "$gate_exit" --gate-timeout "$gate_timeout")
+  [ -n "$changed_keys" ] && a+=(--changed-keys "$changed_keys")
+  [ -n "$merged_head" ] && a+=(--merged-head "$merged_head")
+  python3 -I "$HERE/lib/usage.py" "${a[@]}" > /dev/null 2>&1 || true
+}
+run_gate() {  # run_gate : run $gate in $swt. Sets gate_state, gate_exit and gate_timeout. Exit 0 if it passed.
+  local from
+  gate_state=fail
+  [ -n "$gate" ] || return 1
+  from="$(now_ms)"
+  ( cd "$swt" && timeout "${GATE_TIMEOUT_MIN}m" bash -c "$gate" ) < /dev/null > "$WORK/logs/gate-$sid.out" 2>&1
+  gate_exit=$?
+  gate_timeout="$(timed_out "$gate_exit" "$from" "$GATE_TIMEOUT_MIN")"
+  [ "$gate_exit" = 0 ] || return 1
+  gate_state=pass
+}
+record_merge() {  # record_merge HEAD BASE : after merge_step. Record a merge only if Git shows new work on the plan branch.
+  if [ -n "$1" ] && [ "$1" != "$2" ] && git -C "$REPO" merge-base --is-ancestor "$1" "refs/heads/$BRANCH" 2>/dev/null; then
+    merged_head="$1"; record_outcome merge merged
+  else
+    record_outcome merge unconfirmed
+  fi
 }
 
 # attempt_failed MESSAGE : count a failed attempt; block the step after MAX_ATTEMPTS.
@@ -164,29 +209,36 @@ attempt_failed() {
 
 # ---- operator step: no agent. Run the gate in a fresh worktree. A failed gate is not an attempt. ----
 run_operator() {
-  local sid="$1" swt="$WT/$1" br="step/$plan/$1" rel gate base
+  local sid="$1" swt="$WT/$1" br="step/$plan/$1" rel gate base head
+  local exe=operator attempts aid="" launched=false t0 worker_exit="" worker_timeout="" changed_keys="" merged_head=""
+  local gate_state=none gate_exit="" gate_timeout=""
+  t0="$(now_ms)"; attempts="$(cat "$WORK/attempts/$sid" 2>/dev/null || echo 0)"
   rel="$(step_rel "$sid")"
   [ -d "$swt" ] && drop_worktree "$sid"
   base="$(git -C "$REPO" rev-parse "$BRANCH")"
-  git -C "$REPO" show "$base:$rel" > "$WORK/spec/$sid.md" 2>/dev/null || { echo fail > "$WORK/results/$sid"; echo "result: $sid has no step file on $BRANCH"; return; }
+  git -C "$REPO" show "$base:$rel" > "$WORK/spec/$sid.md" 2>/dev/null || { record_outcome setup failed; echo fail > "$WORK/results/$sid"; echo "result: $sid has no step file on $BRANCH"; return; }
   gate="$($PICK field "$WORK/spec/$sid.md" gate)"
-  git -C "$REPO" worktree add -q -B "$br" "$swt" "$base" || { echo fail > "$WORK/results/$sid"; return; }
+  git -C "$REPO" worktree add -q -B "$br" "$swt" "$base" || { record_outcome setup failed; echo fail > "$WORK/results/$sid"; return; }
   echo "$base" > "$WORK/base/$sid"
   echo "checking operator step $sid"
-  if [ -n "$gate" ] && ( cd "$swt" && timeout "${GATE_TIMEOUT_MIN}m" bash -c "$gate" ) > "$WORK/logs/gate-$sid.out" 2>&1 < /dev/null; then
+  if run_gate; then
     $PICK set "$swt/$rel" status done
     $PICK set "$swt/$rel" claimed_by operator
     $PICK set "$swt/$rel" claimed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     $PICK set "$swt/$rel" evidence "gate passed $(date -u +%Y-%m-%d) (operator step, driver-verified)"
     git -C "$swt" add -- "$rel" && git -C "$swt" commit -q -m "plan($plan): $sid done (operator)"
+    head="$(git -C "$swt" rev-parse HEAD)"
     if merge_step "$sid" "$br"; then
+      record_merge "$head" "$base"
       drop_worktree "$sid"; echo done > "$WORK/results/$sid"
       echo "result: $sid done (operator gate passed, merged into $BRANCH)"
     else
+      record_outcome merge failed
       drop_worktree "$sid"; echo wait > "$WORK/results/$sid"
       echo "result: $sid MERGE CONFLICT (see logs/merge.err)"
     fi
   else
+    record_outcome operator wait
     drop_worktree "$sid"; echo wait > "$WORK/results/$sid"
     echo "waiting for operator: $sid (see plans/$plan/steps/$sid.md)"
   fi
@@ -196,6 +248,9 @@ run_operator() {
 run_step() {
   local sid="$1" swt="$WT/$1" br="step/$plan/$1" rel spec base tier model effort attempts out rc start secs
   local head_before prompt buf gate fm_agent fallback exe cmd runcmd ublock changed allowed_txt scope_rc
+  local aid="" launched=false t0 worker_exit="" worker_timeout="" changed_keys="" merged_head="" from head
+  local gate_state=none gate_exit="" gate_timeout=""
+  t0="$(now_ms)"; exe="$agent"
   rel="$(step_rel "$sid")"; spec="$WORK/spec/$sid.md"
   attempts="$(cat "$WORK/attempts/$sid" 2>/dev/null || echo 0)"
   # The driver-owned keys come from the plan commit from which the step worktree started.
@@ -206,18 +261,20 @@ run_step() {
     base="$(git -C "$REPO" rev-parse "$BRANCH")"
   fi
   if [ -z "$base" ] || ! git -C "$REPO" show "$base:$rel" > "$spec" 2>/dev/null; then
+    record_outcome setup failed
     echo fail > "$WORK/results/$sid"; echo "result: $sid has no step file at the plan commit ${base:-?}"; return
   fi
   fm_agent="$($PICK field "$spec" agent)"; fallback="$($PICK field "$spec" fallback)"
   exe="${fm_agent:-$agent}"
   if [ -n "$fallback" ] && { [ "$attempts" -ge 1 ] || ! can_run "$exe"; }; then exe="$fallback"; fi
   if ! can_run "$exe"; then
+    record_outcome route unavailable
     echo unavailable > "$WORK/results/$sid"; echo "waiting: agent $exe not available (step $sid not started)"; return
   fi
   if [ "$exe" = operator ]; then run_operator "$sid"; return; fi
 
   if [ ! -d "$swt" ]; then
-    git -C "$REPO" worktree add -q -B "$br" "$swt" "$base" || { echo fail > "$WORK/results/$sid"; return; }
+    git -C "$REPO" worktree add -q -B "$br" "$swt" "$base" || { record_outcome setup failed; echo fail > "$WORK/results/$sid"; return; }
     echo "$base" > "$WORK/base/$sid"
     buf="starting step $sid (new worktree)"
   else
@@ -238,45 +295,59 @@ run_step() {
   if [ "$exe" = script ]; then
     # ---- script step: a deterministic command. No model call. ----
     runcmd="$($PICK field "$spec" run)"
+    record_start
     if [ -n "$runcmd" ]; then
+      from="$(now_ms)"
       ( cd "$swt" && timeout "${STEP_TIMEOUT_MIN}m" bash -c "$runcmd" ) < /dev/null > "$out" 2> "$out.err"
       rc=$?
+      worker_timeout="$(timed_out "$rc" "$from" "$STEP_TIMEOUT_MIN")"
     else
-      echo "script step has no run: command" > "$out.err"; rc=2
+      echo "script step has no run: command" > "$out.err"; rc=2; worker_timeout=false
     fi
+    worker_exit="$rc"
     secs=$(( $(date +%s) - start ))
-    ledger_script "$sid" "$rc" "$secs" "$tier" "$((attempts+1))"
+    ledger_script "$sid" "$rc" "$secs" "$tier" "$((attempts+1))" "$aid"
     buf+=$'\n'"--- usage: step=$sid agent=script ---"$'\n'"time: ${secs}s  exit_code: $rc"$'\n'"cost: usd=0 (no model)"
   else
     prompt="$WORK/logs/prompt-$sid.md"
     sed -e "s/{{PLAN}}/$plan/g" -e "s/{{STEP}}/$sid/g" "$HERE/lib/PROMPT.md" > "$prompt"
-    cmd="$(cmd_for "$exe")" || { echo fail > "$WORK/results/$sid"; printf '%s\n' "$buf"; return; }
+    cmd="$(cmd_for "$exe")" || { record_outcome setup failed; echo fail > "$WORK/results/$sid"; printf '%s\n' "$buf"; return; }
+    record_start
+    from="$(now_ms)"
     ( cd "$swt" && timeout "${STEP_TIMEOUT_MIN}m" bash -c "$cmd" ) < "$prompt" > "$out" 2> "$out.err"
     rc=$?
+    worker_exit="$rc"; worker_timeout="$(timed_out "$rc" "$from" "$STEP_TIMEOUT_MIN")"
     secs=$(( $(date +%s) - start ))
     ublock="$(python3 -I "$HERE/lib/usage.py" --agent "$exe" --out "$out" --ledger "$LEDGER" --rc "$rc" \
         --seconds "$secs" --step "$sid" --tier "$tier" --model "$model" --effort "$effort" --route "$exe" --attempt "$((attempts+1))" \
-        --head-before "$head_before" --cwd "$swt")"
+        --head-before "$head_before" --cwd "$swt" --attempt-id "$aid")"
     buf+=$'\n'"$ublock"
     if grep -q '^outcome: limit' <<< "$ublock"; then
+      record_outcome executor limit
       echo limit > "$WORK/results/$sid"; printf '%s\n' "$buf"; return
     fi
   fi
 
   # ---- verify: the driver checks the scope and runs the gate itself. It does not trust the agent. ----
   if ! changed="$($PICK same "$spec" "$swt/$rel")"; then
+    changed_keys="${changed//$'\n'/,}"
+    record_outcome contract failed
     attempt_failed "$sid changed its own gate or scope (keys: ${changed//$'\n'/, })"
     printf '%s\n' "$buf"; return
   fi
   gate="$($PICK field "$spec" gate)"
-  if [ -z "$gate" ] || ! ( cd "$swt" && timeout "${GATE_TIMEOUT_MIN}m" bash -c "$gate" ) < /dev/null > "$WORK/logs/gate-$sid.out" 2>&1; then
+  if ! run_gate; then
     record_gate fail
-    attempt_failed "$sid gate FAILED (rc=$rc, attempt $((attempts+1))/$MAX_ATTEMPTS; see logs/gate-$sid.out)"
+    record_outcome gate failed
+    local how="exit ${gate_exit:-none}"
+    [ "$gate_timeout" = true ] && how="timeout"
+    attempt_failed "$sid gate FAILED (gate $how, worker exit $rc, attempt $((attempts+1))/$MAX_ATTEMPTS; see logs/gate-$sid.out)"
     printf '%s\n' "$buf"; return
   fi
   record_gate pass
   allowed_txt="$($PICK scope "$swt" "$base" "$spec" "$rel" 2> "$WORK/logs/scope-$sid.out")"; scope_rc=$?
   if [ "$scope_rc" != 0 ]; then
+    record_outcome scope failed
     attempt_failed "$sid changed files outside touches: $(sed 's/^outside touches: //' "$WORK/logs/scope-$sid.out" | paste -sd ' ' -)"
     printf '%s\n' "$buf"; return
   fi
@@ -297,15 +368,19 @@ run_step() {
   export SECRET_GUARD="$HERE/scripts/secret_guard.py"
   if ! { python3 -I "$guard" --root "$swt" --staged && python3 -I "$guard" --root "$swt" --range "$base..HEAD"; } > "$guard_out" 2>&1; then
     git -C "$swt" reset -q --hard "$base"; git -C "$swt" clean -qfd
+    record_outcome secret-guard failed
     attempt_failed "$sid secret guard FAILED (see logs/secret-guard-$sid.out)"
     printf '%s\n' "$buf"; return
   fi
   git -C "$swt" commit -q -m "plan($plan): $sid done" || true
+  head="$(git -C "$swt" rev-parse HEAD)"
   if merge_step "$sid" "$br"; then
+    record_merge "$head" "$base"
     drop_worktree "$sid"
     rm -f "$WORK/attempts/$sid"; echo done > "$WORK/results/$sid"
     buf+=$'\n'"result: $sid done (gate passed, merged into $BRANCH)"
   else
+    record_outcome merge failed
     echo $((attempts+1)) > "$WORK/attempts/$sid"; echo fail > "$WORK/results/$sid"
     buf+=$'\n'"result: $sid MERGE CONFLICT (see logs/merge.err); worktree kept"
   fi

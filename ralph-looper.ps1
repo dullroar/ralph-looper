@@ -95,8 +95,8 @@ if ($Status) {
     exit 0
 }
 
-$StepTimeoutMin = [int](Get-Cfg 'step_timeout_minutes' '45')
-$GateTimeoutMin = [int](Get-Cfg 'gate_timeout_minutes' '15')
+$StepTimeoutMin = [double](Get-Cfg 'step_timeout_minutes' '45')
+$GateTimeoutMin = [double](Get-Cfg 'gate_timeout_minutes' '15')
 $MaxAttempts = [int](Get-Cfg 'max_attempts' '3')
 $MaxUsd = [double](Get-Cfg 'max_usd' '0')
 $MaxStepUsd = Get-Cfg 'max_step_usd' '6'
@@ -169,7 +169,8 @@ function Get-AgentSpec([string]$agent, [string]$model, [string]$effort, [string]
 }
 
 # ---- run a process with stdin text, output files and a timeout. Returns the exit code (124 = timeout). ----
-function Invoke-Timed([string]$exe, [string[]]$argList, [string]$cwd, [string]$stdin, [string]$outFile, [string]$errFile, [int]$timeoutMin) {
+$script:TimedOut = $false   # set by Invoke-Timed: did the last process reach its timeout?
+function Invoke-Timed([string]$exe, [string[]]$argList, [string]$cwd, [string]$stdin, [string]$outFile, [string]$errFile, [double]$timeoutMin) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $cmd = Get-Command $exe -ErrorAction SilentlyContinue
     $psi.FileName = if ($cmd) { $cmd.Source } else { $exe }
@@ -182,7 +183,8 @@ function Invoke-Timed([string]$exe, [string[]]$argList, [string]$cwd, [string]$s
     if ($stdin) { $p.StandardInput.Write($stdin) }
     $p.StandardInput.Close()
     $rc = 0
-    if (-not $p.WaitForExit($timeoutMin * 60000)) { $p.Kill($true); $p.WaitForExit(); $rc = 124 } else { $rc = $p.ExitCode }
+    $script:TimedOut = $false
+    if (-not $p.WaitForExit([int]($timeoutMin * 60000))) { $p.Kill($true); $p.WaitForExit(); $rc = 124; $script:TimedOut = $true } else { $rc = $p.ExitCode }
     [System.IO.File]::WriteAllText($outFile, $o.GetAwaiter().GetResult())
     [System.IO.File]::WriteAllText($errFile, $e.GetAwaiter().GetResult())
     return $rc
@@ -210,7 +212,7 @@ function Read-Attempts([string]$sid) { $f = Join-Path $Work "attempts/$sid"; if 
 function Get-StepRel([string]$sid) { "plans/$Plan/steps/$sid.md" }
 
 # Run a gate or a `run:` command with the gate shell. Returns the exit code (124 = timeout).
-function Invoke-Shell([string]$command, [string]$cwd, [string]$outFile, [int]$timeoutMin) {
+function Invoke-Shell([string]$command, [string]$cwd, [string]$outFile, [double]$timeoutMin) {
     $gargs = if ($GateShell -eq 'bash') { @('bash', '-c', $command) } else { @('pwsh', '-NoProfile', '-Command', $command) }
     return Invoke-Timed $gargs[0] $gargs[1..($gargs.Count - 1)] $cwd '' $outFile "$outFile.err" $timeoutMin
 }
@@ -239,12 +241,54 @@ function Remove-StepWorktree([string]$sid) {
     Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "base/$sid")
 }
 
-function Write-ScriptLedger([string]$sid, [int]$rc, [int]$secs, [string]$tier, [int]$attempt) {
+# ---- attempt records. $a holds the facts of one attempt. A fact that is $null stays unknown. ----
+function New-Attempt([string]$sid, [string]$route, [int]$attempts) {
+    return @{ Sid = $sid; Route = $route; Number = $attempts + 1; Id = ''; Launched = $false; Clock = [System.Diagnostics.Stopwatch]::StartNew()
+        WorkerExit = $null; WorkerTimeout = $false; Gate = 'none'; GateExit = $null; GateTimeout = $false; ChangedKeys = ''; MergedHead = '' }
+}
+# Write the start record. Call it just before a worker starts.
+function Write-Start([hashtable]$a) {
+    $a.Launched = $true
+    $a.Id = "$(& $Py -I $Usage --record start --ledger $Ledger --step $a.Sid --route $a.Route --attempt $a.Number 2>$null)".Trim()
+}
+function Write-Outcome([hashtable]$a, [string]$stage, [string]$disposition) {
+    $list = @('--record', 'outcome', '--ledger', $Ledger, '--step', $a.Sid, '--route', $a.Route, '--attempt', $a.Number,
+        '--launched', "$($a.Launched)".ToLowerInvariant(), '--stage', $stage, '--disposition', $disposition, '--gate', $a.Gate,
+        '--elapsed', [int][Math]::Floor($a.Clock.Elapsed.TotalSeconds))
+    if ($a.Id) { $list += @('--attempt-id', $a.Id) }
+    if ($null -ne $a.WorkerExit) { $list += @('--worker-exit', $a.WorkerExit, '--worker-timeout', "$($a.WorkerTimeout)".ToLowerInvariant()) }
+    if ($null -ne $a.GateExit) { $list += @('--gate-exit', $a.GateExit, '--gate-timeout', "$($a.GateTimeout)".ToLowerInvariant()) }
+    if ($a.ChangedKeys) { $list += @('--changed-keys', $a.ChangedKeys) }
+    if ($a.MergedHead) { $list += @('--merged-head', $a.MergedHead) }
+    & $Py -I $Usage @list *> $null
+}
+# Run the gate in $cwd. Sets Gate, GateExit and GateTimeout. Returns $true if it passed.
+function Test-Gate([hashtable]$a, [string]$gate, [string]$cwd) {
+    $a.Gate = 'fail'
+    if (-not $gate) { return $false }
+    $a.GateExit = Invoke-Shell $gate $cwd (Join-Path $Work "logs/gate-$($a.Sid).out") $GateTimeoutMin
+    $a.GateTimeout = $script:TimedOut
+    if ($a.GateExit -ne 0) { return $false }
+    $a.Gate = 'pass'
+    return $true
+}
+# After Merge-Step. Record a merge only if Git shows new work on the plan branch.
+function Write-Merge([hashtable]$a, [string]$head, [string]$startRev) {
+    $confirmed = $false
+    if ($head -and $head -ne $startRev) {
+        git -C $RepoRoot merge-base --is-ancestor $head "refs/heads/$Branch" 2>$null
+        $confirmed = ($LASTEXITCODE -eq 0)
+    }
+    if ($confirmed) { $a.MergedHead = $head; Write-Outcome $a 'merge' 'merged' } else { Write-Outcome $a 'merge' 'unconfirmed' }
+}
+
+function Write-ScriptLedger([string]$sid, [int]$rc, [int]$secs, [string]$tier, [int]$attempt, [string]$attemptId) {
     $rec = [ordered]@{ ts = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); step = $sid; agent = 'script'; route = 'script'; attempt = $attempt; gate = 'none'
         exit_code = $rc; seconds = $secs; tier = $tier; model_requested = ''; effort_requested = ''
         cost_usd = 0.0; cost_est_usd = 0.0; ai_credits = 0; tok_fresh_in = 0; tok_cache_read = 0
         tok_cache_write = 0; tok_out = 0; tok_reasoning = 0; api_calls = 0; model_reported = ''
         models_all = @(); model_mismatch = $false; usage_limited = $false }
+    if ($attemptId) { $rec.attempt_id = $attemptId }
     Add-Content -Path $Ledger -Value ($rec | ConvertTo-Json -Compress)
 }
 
@@ -264,31 +308,34 @@ function Register-Failure([string]$sid, [int]$attempts, [System.Collections.Gene
 function Invoke-Operator([string]$sid) {
     $swt = Join-Path $WT $sid; $br = "step/$Plan/$sid"; $rel = Get-StepRel $sid
     $res = Join-Path $Work "results/$sid"; $spec = Join-Path $Work "spec/$sid.md"
+    $a = New-Attempt $sid 'operator' (Read-Attempts $sid)
     if (Test-Path $swt) { Remove-StepWorktree $sid }
     $startRev = (git -C $RepoRoot rev-parse $Branch).Trim()
-    if (-not (Save-Spec $startRev $rel $spec)) { Set-Content $res 'fail'; "result: $sid has no step file on $Branch"; return }
+    if (-not (Save-Spec $startRev $rel $spec)) { Write-Outcome $a 'setup' 'failed'; Set-Content $res 'fail'; "result: $sid has no step file on $Branch"; return }
     $gate = Get-Field $spec 'gate'
     git -C $RepoRoot worktree add -q -B $br $swt $startRev
-    if ($LASTEXITCODE -ne 0) { Set-Content $res 'fail'; return }
+    if ($LASTEXITCODE -ne 0) { Write-Outcome $a 'setup' 'failed'; Set-Content $res 'fail'; return }
     Set-Content (Join-Path $Work "base/$sid") $startRev
     "checking operator step $sid"
-    $ok = $false
-    if ($gate) { $ok = ((Invoke-Shell $gate $swt (Join-Path $Work "logs/gate-$sid.out") $GateTimeoutMin) -eq 0) }
-    if ($ok) {
+    if (Test-Gate $a $gate $swt) {
         $sfile = Join-Path $swt $rel
         Invoke-Pick set $sfile status done
         Invoke-Pick set $sfile claimed_by operator
         Invoke-Pick set $sfile claimed_at (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         Invoke-Pick set $sfile evidence "gate passed $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')) (operator step, driver-verified)"
         git -C $swt add -- $rel; git -C $swt commit -q -m "plan($Plan): $sid done (operator)"
+        $head = "$(git -C $swt rev-parse HEAD)".Trim()
         if (Merge-Step $sid $br) {
+            Write-Merge $a $head $startRev
             Remove-StepWorktree $sid; Set-Content $res 'done'
             "result: $sid done (operator gate passed, merged into $Branch)"
         } else {
+            Write-Outcome $a 'merge' 'failed'
             Remove-StepWorktree $sid; Set-Content $res 'wait'
             "result: $sid MERGE CONFLICT (see logs/merge.err)"
         }
     } else {
+        Write-Outcome $a 'operator' 'wait'
         Remove-StepWorktree $sid; Set-Content $res 'wait'
         "waiting for operator: $sid (see plans/$Plan/steps/$sid.md)"
     }
@@ -309,16 +356,18 @@ function Invoke-Step([string]$sid) {
         $startRev = if (Test-Path $bf) { (Get-Content $bf -Raw).Trim() } else { '' }
         if (-not $startRev) { $startRev = "$(git -C $RepoRoot merge-base $br $Branch 2>$null)".Trim() }
     } else { $startRev = (git -C $RepoRoot rev-parse $Branch).Trim() }
-    if (-not (Save-Spec $startRev $rel $spec)) { Set-Content $res 'fail'; "result: $sid has no step file at the plan commit $startRev"; return }
+    $a = New-Attempt $sid $Agent $attempts
+    if (-not (Save-Spec $startRev $rel $spec)) { Write-Outcome $a 'setup' 'failed'; Set-Content $res 'fail'; "result: $sid has no step file at the plan commit $startRev"; return }
     $fmAgent = Get-Field $spec 'agent'; $fallback = Get-Field $spec 'fallback'
     $exe = if ($fmAgent) { $fmAgent } else { $Agent }
     if ($fallback -and ($attempts -ge 1 -or -not (Test-CanRun $exe))) { $exe = $fallback }
-    if (-not (Test-CanRun $exe)) { Set-Content $res 'unavailable'; "waiting: agent $exe not available (step $sid not started)"; return }
+    $a.Route = $exe
+    if (-not (Test-CanRun $exe)) { Write-Outcome $a 'route' 'unavailable'; Set-Content $res 'unavailable'; "waiting: agent $exe not available (step $sid not started)"; return }
     if ($exe -eq 'operator') { Invoke-Operator $sid; return }
 
     if (-not (Test-Path $swt)) {
         git -C $RepoRoot worktree add -q -B $br $swt $startRev
-        if ($LASTEXITCODE -ne 0) { Set-Content $res 'fail'; return }
+        if ($LASTEXITCODE -ne 0) { Write-Outcome $a 'setup' 'failed'; Set-Content $res 'fail'; return }
         Set-Content (Join-Path $Work "base/$sid") $startRev
         $buf.Add("starting step $sid (new worktree)")
     } else { $buf.Add("resuming step $sid (worktree exists: previous run stopped)") }
@@ -338,44 +387,52 @@ function Invoke-Step([string]$sid) {
     if ($exe -eq 'script') {
         # ---- script step: a deterministic command. No model call. ----
         $runCmd = Get-Field $spec 'run'
-        if ($runCmd) { $rc = Invoke-Shell $runCmd $swt $out $StepTimeoutMin }
+        Write-Start $a
+        if ($runCmd) { $rc = Invoke-Shell $runCmd $swt $out $StepTimeoutMin; $a.WorkerTimeout = $script:TimedOut }
         else { Set-Content "$out.err" 'script step has no run: command'; $rc = 2 }
+        $a.WorkerExit = $rc
         $secs = [int]((Get-Date) - $t0).TotalSeconds
-        Write-ScriptLedger $sid $rc $secs $tier ($attempts + 1)
+        Write-ScriptLedger $sid $rc $secs $tier ($attempts + 1) $a.Id
         $buf.Add("--- usage: step=$sid agent=script ---"); $buf.Add("time: ${secs}s  exit_code: $rc"); $buf.Add('cost: usd=0 (no model)')
     } else {
         $promptText = (Get-Content (Join-Path $Here 'lib/PROMPT.md') -Raw).Replace('{{PLAN}}', $Plan).Replace('{{STEP}}', $sid)
         Set-Content -Path (Join-Path $Work "logs/prompt-$sid.md") -Value $promptText
         $override = Get-Override $exe
+        Write-Start $a
         if ($override) { $rc = Invoke-Timed 'pwsh' @('-NoProfile', '-Command', $override) $swt $promptText $out "$out.err" $StepTimeoutMin }
         else {
             $spec2 = Get-AgentSpec $exe $model $effort $promptText
             $rc = Invoke-Timed $spec2.Exe $spec2.Args $swt $(if ($spec2.Stdin) { $promptText } else { '' }) $out "$out.err" $StepTimeoutMin
         }
+        $a.WorkerExit = $rc; $a.WorkerTimeout = $script:TimedOut
         $secs = [int]((Get-Date) - $t0).TotalSeconds
-        $ublock = & $Py -I $Usage --agent $exe --out $out --ledger $Ledger --rc $rc --seconds $secs --step $sid --tier $tier --model $model --effort $effort --route $exe --attempt ($attempts + 1) --head-before $headBefore --cwd $swt
+        $ublock = & $Py -I $Usage --agent $exe --out $out --ledger $Ledger --rc $rc --seconds $secs --step $sid --tier $tier --model $model --effort $effort --route $exe --attempt ($attempts + 1) --head-before $headBefore --cwd $swt --attempt-id "$($a.Id)"
         $buf.Add(($ublock -join "`n"))
-        if ($ublock -match '(?m)^outcome: limit') { Set-Content $res 'limit'; $buf -join "`n"; return }
+        if ($ublock -match '(?m)^outcome: limit') { Write-Outcome $a 'executor' 'limit'; Set-Content $res 'limit'; $buf -join "`n"; return }
     }
 
     # ---- verify: the driver checks the scope and runs the gate itself. It does not trust the agent. ----
     $changed = @(Invoke-Pick same $spec $sfile)
     if ($LASTEXITCODE -ne 0) {
+        $a.ChangedKeys = @($changed | Where-Object { $_ }) -join ','
+        Write-Outcome $a 'contract' 'failed'
         Register-Failure $sid $attempts $buf "$sid changed its own gate or scope (keys: $(($changed | Where-Object { $_ }) -join ', '))"
         $buf -join "`n"; return
     }
     $gate = Get-Field $spec 'gate'
-    $gateOk = $false
-    if ($gate) { $gateOk = ((Invoke-Shell $gate $swt (Join-Path $Work "logs/gate-$sid.out") $GateTimeoutMin) -eq 0) }
-    & $Py -I $Usage --record-gate $(if ($gateOk) { 'pass' } else { 'fail' }) --ledger $Ledger --step $sid --route $exe --attempt ($attempts + 1) *> $null
+    $gateOk = Test-Gate $a $gate $swt
+    & $Py -I $Usage --record-gate $a.Gate --ledger $Ledger --step $sid --route $exe --attempt ($attempts + 1) --attempt-id "$($a.Id)" *> $null
     if (-not $gateOk) {
-        Register-Failure $sid $attempts $buf "$sid gate FAILED (rc=$rc, attempt $($attempts + 1)/$MaxAttempts; see logs/gate-$sid.out)"
+        Write-Outcome $a 'gate' 'failed'
+        $how = if ($a.GateTimeout) { 'timeout' } elseif ($null -ne $a.GateExit) { "exit $($a.GateExit)" } else { 'exit none' }
+        Register-Failure $sid $attempts $buf "$sid gate FAILED (gate $how, worker exit $rc, attempt $($attempts + 1)/$MaxAttempts; see logs/gate-$sid.out)"
         $buf -join "`n"; return
     }
     $scopeErr = Join-Path $Work "logs/scope-$sid.out"
     $allowed = @(& $Py -I $Pick scope $swt $startRev $spec $rel 2> $scopeErr)
     if ($LASTEXITCODE -ne 0) {
         $bad = @(Get-Content $scopeErr | ForEach-Object { $_ -replace '^outside touches: ', '' }) -join ' '
+        Write-Outcome $a 'scope' 'failed'
         Register-Failure $sid $attempts $buf "$sid changed files outside touches: $bad"
         $buf -join "`n"; return
     }
@@ -398,15 +455,19 @@ function Invoke-Step([string]$sid) {
     if ($guardRc -eq 0) { & $Py -I $guard --root $swt --range "$startRev..HEAD" *>> $guardOut; $guardRc = $LASTEXITCODE }
     if ($guardRc -ne 0) {
         git -C $swt reset -q --hard $startRev; git -C $swt clean -qfd
+        Write-Outcome $a 'secret-guard' 'failed'
         Register-Failure $sid $attempts $buf "$sid secret guard FAILED (see logs/secret-guard-$sid.out)"
         $buf -join "`n"; return
     }
     git -C $swt commit -q -m "plan($Plan): $sid done"
+    $head = "$(git -C $swt rev-parse HEAD)".Trim()
     if (Merge-Step $sid $br) {
+        Write-Merge $a $head $startRev
         Remove-StepWorktree $sid
         Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "attempts/$sid")
         Set-Content $res 'done'; $buf.Add("result: $sid done (gate passed, merged into $Branch)")
     } else {
+        Write-Outcome $a 'merge' 'failed'
         Set-Content (Join-Path $Work "attempts/$sid") ($attempts + 1); Set-Content $res 'fail'
         $buf.Add("result: $sid MERGE CONFLICT (see logs/merge.err); worktree kept")
     }
