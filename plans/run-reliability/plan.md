@@ -37,6 +37,7 @@ An orchestrator acting within the approved goal can add or split repair steps, a
 | [07b-owner-pilot-change](steps/07b-owner-pilot-change.md) | Repair: owner decisions for an active-plan target and a third pilot target (added by the orchestrator) | 07 |
 | [08-pilot](steps/08-pilot.md) | Run and publish the pilot children and verify their default branches | 07b |
 | [09-pilot-lessons](steps/09-pilot-lessons.md) | Apply what the pilot found and assign every remaining target | 08 |
+| [10a-routed-docs-variant](steps/10a-routed-docs-variant.md) | Repair: child recipe for targets with the routed-docs context layout (added by the orchestrator) | 09 |
 | [10-fleet](steps/10-fleet.md) | Run, verify and publish the remaining child loops in bounded waves | 09 |
 | [11-coverage](steps/11-coverage.md) | Prove checker and runner coverage against the complete owner inventory | 10 |
 
