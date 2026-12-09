@@ -18,6 +18,7 @@ FLEET = Path(__file__).resolve().parent
 RUNNER_ROOT = FLEET.parents[2]
 sys.path.insert(0, str(FLEET))
 sys.path.insert(0, str(RUNNER_ROOT / "lib"))
+import child  # noqa: E402
 import probe  # noqa: E402
 from pick_step import parse as front_matter  # noqa: E402
 
@@ -217,10 +218,53 @@ def delivered(repo: Path, commit: str, pin: dict) -> dict:
                  for path, oid in files_at(repo, commit, ".github/workflows").items()
                  if path.endswith((".yml", ".yaml"))}
     scripts = files_at(repo, commit, "scripts")
-    return {"checker": found.get(probe.CHECKER), "state": state, "workflows": sorted(workflows),
-            "ci": probe.ci_invokes(list(workflows.values())),
+    # `workflows` lists only the workflows that can hold the checker: they run on pull requests and
+    # need no write permission. A scheduled job that rewrites files does not qualify (fleet finding).
+    usable = {path: text for path, text in workflows.items() if child.workflow_qualifies(text)}
+    return {"checker": found.get(probe.CHECKER), "state": state, "workflows": sorted(usable),
+            "other_workflows": sorted(set(workflows) - set(usable)),
+            "ci": probe.ci_invokes(list(usable.values())),
             "context_check": "scripts/check_context.py" in scripts,
-            "index_builder": "scripts/build_indexes.py" in scripts}
+            "index_builder": "scripts/build_indexes.py" in scripts,
+            "docker": docker_facts(repo, commit)}
+
+
+COPY_LINE = re.compile(r"^\s*COPY\s+(?:--\S+\s+)*(.+?)\s*$", re.I)
+
+
+def docker_facts(repo: Path, commit: str) -> dict:
+    """Docker images that copy `tests` but cannot import `scripts/plan_preflight.py` (fleet finding).
+
+    `dockerfiles`: Dockerfiles that copy `tests` and not all of `scripts` (and no `COPY .`).
+    `allowlist`: the `.dockerignore` (empty if none) that starts with `*` and does not let the checker through.
+    `touches`: the files that step 03 must be able to change. No Docker run happens here.
+    """
+    files = files_at(repo, commit)
+    needing = []
+    for path, oid in sorted(files.items()):
+        name = Path(path).name
+        if not (name.startswith("Dockerfile") or name.endswith(".Dockerfile")):
+            continue
+        sources = []
+        for line in blob(repo, oid).decode("utf-8", "replace").splitlines():
+            match = COPY_LINE.match(line.split("#")[0])
+            if match:
+                sources += [s.strip("./") if s.strip("./") else "." for s in match.group(1).split()[:-1]]
+        copies_all = any(s in (".", "scripts") for s in sources)
+        if any(s == "tests" or s.startswith("tests/") for s in sources) and not copies_all \
+                and probe.CHECKER not in sources:
+            needing.append(path)
+    allowlist = ""
+    ignore = files.get(".dockerignore")
+    if ignore:
+        rules = [r.strip() for r in blob(repo, ignore).decode("utf-8", "replace").splitlines()
+                 if r.strip() and not r.strip().startswith("#")]
+        if rules and rules[0] == "*":
+            opened = {r[1:].strip("/") for r in rules if r.startswith("!")}
+            if not opened & {"scripts", "scripts/**", probe.CHECKER, "**"}:
+                allowlist = ".dockerignore"
+    return {"dockerfiles": needing, "allowlist": allowlist,
+            "touches": sorted(needing + ([allowlist] if allowlist else []))}
 
 
 ROUTED_BUILDER = "scripts/build_context_indexes.py"

@@ -76,6 +76,14 @@ Run at the base revision above with the changes of this step.
 
 Not verified here: the ruff probe in `child.py` (`ruff ... --force-exclude`) ran in no test, because `ruff` is not installed on this host and the shell denied `uvx ruff`. The tests cover the lint facts, the seed text and the wave replacement. A child that has `ruff` configured must show the probe result in its `verify.json` (`lint`). If the first fleet wave shows a problem with the probe (for example, ruff exits non-zero when all named files are excluded), fix `child.py` and run `render fleet --replace` before the operator provisions that wave.
 
+## Fleet lessons
+
+Three findings from the publication of the first waves (step 10b):
+
+1. **A scheduled workflow is no CI.** In one target the only workflow was a scheduled job with `contents: write` that rewrites the README. The agent added the checker to that job. `check-integrate` passed, because it looked only for the command text. The check never ran on a pull request. Fix: `delivered()` lists as `workflows` only the workflows that run on `pull_request` (or on every `push`) and have no write permission. The others are in `other_workflows`. A target with no qualifying workflow gets the script route and the read-only `plan-preflight.yml`. `check-integrate` fails when the chosen workflow does not qualify.
+2. **Docker test image.** In one target the Docker test image copied all of `tests/` and only named scripts. The vendored test failed in the image with `ModuleNotFoundError`. A `.dockerignore` allowlist causes the same fault. Fix: `docker_facts()` records the Dockerfiles that copy `tests` and not all of `scripts`, and an allowlist that does not let `scripts/plan_preflight.py` through. The field `docker.touches` lists the files that step 03 must change. No test runs Docker.
+3. **Flaky host checks.** A cancelled duplicate job and a job with an inconsistent status needed a rerun on the host. No tool change. Rerun the job and go on.
+
 ## To resume
 
 The runtime state is outside Git, under `$RALPH_WORK/ralph-looper/run-reliability/rollout/`. Rebuild the waves with the render command above if that directory is lost: the inventory, the pin and the seed in this directory give the same files. The operator runs step 10 wave by wave with `fanout.py`, `--jobs 2`, `--child-env RALPH_RUNNER`.

@@ -1,6 +1,6 @@
 ---
 id: 10b-ci-trigger-check
-status: pending
+status: done
 depends_on: [10a-routed-docs-variant]
 touches:
   - plans/run-reliability/fleet/child.py
@@ -10,9 +10,9 @@ touches:
   - plans/run-reliability/records/pilot-lessons.md
 lane: none
 gate: python3 plans/run-reliability/fleet/test_rollout.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T15:29:52Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Accept only a CI workflow that runs on pull requests
@@ -41,4 +41,11 @@ The gate passes and the step records the commands, results and revision. Keep th
 
 ## Resume notes
 
-(none)
+Done in this step (gate passes: `python3 plans/run-reliability/fleet/test_rollout.py`, 13 tests OK):
+
+- `child.py`: `workflow_qualifies()`; `check_integrate` fails for a workflow that does not qualify.
+- `rolloutlib.py`: `delivered()` keeps only qualifying workflows in `workflows` (new `other_workflows`), and has the new `docker` facts from `docker_facts()`.
+- `test_rollout.py`: `CiTriggerTests` (scheduled write workflow, Docker facts).
+- `records/pilot-lessons.md`: "Fleet lessons".
+
+Remaining (blocked by `touches`): `render.py` is not in `touches`. `seed_for` must add `info["docker"]["touches"]` to `INTEGRATE_TOUCHES`, add a step line in `seed/steps/03-integrate.md` that tells the agent to make the image import `scripts/plan_preflight.py`, copy `docker` into `target.json`, and the seed test must check that the Dockerfile is in `touches`. Also `04-verify` must record the Docker test result where Docker runs on the host. The owner must add `render.py` to `touches` of a follow-up step. The frozen inventory records `content`, so the operator must run `reconcile --operator --refreeze` after the change.
