@@ -31,6 +31,30 @@ Run `bash tests/run-pwsh.sh` and `bash tests/run.sh`. Record their wall time. La
 
 The gate passes and the step records the commands, results and revision. Keep the gate and scope from the plan branch.
 
+## Evidence
+
+Code revision: `90ad056`. PowerShell 7.7.1. Date: 2026-12-08.
+
+| Defect | Cause | Fix |
+| --- | --- | --- |
+| Call depth overflow | The function `Git` called itself. PowerShell command names ignore case. | Removed the function. `git` now calls the program. |
+| `has no step file at the plan commit` | `Save-Spec` used `${base}`. Variable names ignore case, so this was `$Base`, the work root. | Use `${startRev}`. |
+| `The property 'cost_usd' cannot be found` | Gate lines in the ledger have no `cost_usd`. Strict mode stops on a missing property. | `Get-Spent` checks for the property. It also prints four decimals with no separators, as bash does. |
+| The test started a real agent | An inherited `AGENT_CMD_CLAUDE` has priority over the test's `AGENT_CMD`. | `tests/run-pwsh.sh` unsets `AGENT_CMD_*` and `LOCAL_AGENT_CMD`. Expected results did not change. |
+
+The first test run in this step started a real agent one time, before the last fix. It cost about USD 0.11.
+
+| Command | Result | Wall time |
+| --- | --- | --- |
+| `bash tests/run-pwsh.sh` | PASS | 8.8 s |
+| `env -u AGENT_CMD_CLAUDE bash tests/run.sh` | PASS | 12.8 s |
+
 ## Resume notes
 
-(none)
+The code work is complete. One problem remains for the orchestrator.
+
+- The launch environment of this loop sets `AGENT_CMD_CLAUDE`. The driver passes it to the gate.
+- `tests/run.sh` does not unset it. The file is outside `touches`.
+- Thus the exact gate, run with that variable, can start real agents (cost) and can fail. The worker did not run it that way.
+- Smallest proposed change: add `tests/run.sh` to `touches` and add the line `unset ${!AGENT_CMD_@} LOCAL_AGENT_CMD` near its top. As an alternative, start the loop without `AGENT_CMD_CLAUDE`.
+- Do the same check for later steps that run these suites.
