@@ -1,0 +1,101 @@
+# Rollout tools for the plan preflight
+
+Read [the rollout procedure](../rollout.md) first. These tools prepare and verify the waves. They reuse `lib/fanout.py` to provision, run, resume and verify the child plans.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `render.py` | Pins the source, freezes the inventory and renders wave bundles |
+| `check_rollout.py` | The independent verifier for the parent gates |
+| `child.py`, `probe.py`, `seed/` | The child plan `adopt-plan-preflight`. The renderer copies them into each seed. |
+| `rolloutlib.py` | Shared paths and Git access |
+| `pin.json` | Template commit, blob IDs and SHA-256 digests of the checker, tests and fixtures |
+| `test_rollout.py` | Tests with disposable Git remotes and fake children |
+
+## Runtime files
+
+All files with repository names are outside Git, in `$RALPH_WORK/ralph-looper/run-reliability/`.
+
+| Path | Content |
+| --- | --- |
+| `operator/owner-inventory.json` | The owner snapshot from the operator (the denominator) |
+| `operator/owner-inventory-final.json` | A new snapshot for the `coverage` gate |
+| `rollout/inventory.json`, `rollout/freeze.json`, `rollout/history/` | The frozen dispositions and their digests |
+| `rollout/run-reliability/` | The bundle for `--plan-dir` |
+| `rollout/receipts/<repository-id>.json` | Publication evidence from the operator |
+| `rollout/replaced/` | Pilot waves that were set aside before a run |
+
+`REPOS_ROOT` is the parent directory of the clones. `RALPH_WORK` is the runtime root. The default values are the parent of this repository and `repo-work` in the home directory.
+
+## Reconcile
+
+```bash
+python3 plans/run-reliability/fleet/render.py reconcile --operator --refreeze
+```
+
+Without `--operator`, the tool uses no credential. It cannot read a private remote, so that repository stays `outstanding`. The operator runs the command above to classify private repositories.
+
+A repository is `current`, `adopt` or `outstanding`. Each `outstanding` row has a reason. Correct the cause (fetch, update the default branch, stage a clean clone, or wait for the active plan), then reconcile again. `--refreeze` keeps the earlier inventory in `history/`.
+
+## Render and run a wave
+
+```bash
+python3 plans/run-reliability/fleet/render.py render pilot
+python3 plans/run-reliability/fleet/render.py render pilot <name> <name> --replace
+python3 plans/run-reliability/fleet/render.py render fleet --size 2
+```
+
+The second command is only for a different pilot choice, before the first run. `render fleet` makes numbered waves for the ready targets that have no wave. After a later reconcile, it makes catch-up waves with the next numbers.
+
+Then use the [wave commands](../rollout.md#launch-and-resume). Add these two items to `run`:
+
+```bash
+export RALPH_RUNNER="$tested_runner"
+python3 lib/fanout.py run --plan-dir "$plan_bundle" --wave "$wave" --runner "$tested_runner" --agent "$child_agent" --jobs 2 --child-env RALPH_RUNNER
+```
+
+The child verify step fails without `RALPH_RUNNER`. A target with a workflow has an agent step `03-integrate`. A target without a workflow uses only script steps. The child name is `adopt-plan-preflight` in each target, also in the parent repository.
+
+## Publication receipt
+
+Write one JSON file for each published target. Take the PR and CI values from the host.
+
+```json
+{
+  "repo_id": 1,
+  "base": "main",
+  "child_head": "<head of plan/adopt-plan-preflight>",
+  "merge": "squash",
+  "merge_sha": "<merge commit>",
+  "ci": {"conclusion": "success", "head_sha": "<child head>"},
+  "pr": {
+    "merged": true,
+    "repository": "<owner>/<name>",
+    "base": "main",
+    "head_sha": "<child head>",
+    "merge_commit_sha": "<merge commit>"
+  }
+}
+```
+
+For a merge that keeps ancestry, set `merge` to `ancestry`. Then `pr` is not necessary.
+
+## Gates
+
+```bash
+python3 plans/run-reliability/fleet/check_rollout.py inventory
+python3 plans/run-reliability/fleet/check_rollout.py wave pilot
+python3 plans/run-reliability/fleet/check_rollout.py prepared-fleet
+python3 plans/run-reliability/fleet/check_rollout.py wave fleet
+python3 plans/run-reliability/fleet/check_rollout.py coverage
+```
+
+The `wave` and `coverage` gates fetch from the remotes. The `coverage` gate also needs read access to each remote.
+
+## Limits
+
+- The driver probes use the Bash driver. The PowerShell driver uses the same `lib/target_preflight.py`, and step 06 tested it.
+- The receipt carries the PR and CI metadata. The gate cannot ask the host. It compares the metadata with the fetched Git objects.
+- An active plan is a held driver lock, or open steps on the default branch or on a checked-out plan branch.
+- A delivered workflow that differs from the reviewed child head fails the gate. Review it, then run a follow-up.

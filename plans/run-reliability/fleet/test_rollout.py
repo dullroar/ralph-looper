@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Test the rollout tools with disposable Git remotes, the real driver and fake children.
+
+Run me when: a file below plans/run-reliability/fleet changed.
+It reads the pinned files from the local template clone. It uses no network and no real agent.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+FLEET = Path(__file__).resolve().parent
+sys.path.insert(0, str(FLEET))
+sys.dont_write_bytecode = True
+import check_rollout as check  # noqa: E402
+import render  # noqa: E402
+import rolloutlib as lib  # noqa: E402
+
+REAL_TEMPLATE = lib.Config().template
+FAKE_AGENT = """
+import json, pathlib, subprocess
+info = json.loads(pathlib.Path('plans/adopt-plan-preflight/reference/target.json').read_text())
+path = pathlib.Path(info['workflow'])
+path.write_text(path.read_text() + '      - run: python3 scripts/plan_preflight.py --all\\n')
+doc = pathlib.Path('docs/plan-preflight.md')
+doc.parent.mkdir(exist_ok=True)
+doc.write_text('python3 scripts/plan_preflight.py plans/<plan>\\n')
+subprocess.run(['git', 'add', str(path), str(doc)], check=True)
+subprocess.run(['git', 'commit', '-qm', 'integrate'], check=True)
+"""
+WORKFLOW = "on: [push]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
+STEP = "---\nid: s1\nstatus: pending\ndepends_on: []\ntouches: [a]\nlane: none\ngate: true\n---\n"
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def commit(repo, files):
+    for name, data in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data if isinstance(data, bytes) else data.encode())
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "change")
+    return git(repo, "rev-parse", "HEAD")
+
+
+class World:
+    """One owner with disposable remotes and clones."""
+
+    def __init__(self, base: Path):
+        self.base = base
+        self.repos, self.remotes, self.work = base / "repos", base / "remotes" / "acme", base / "work"
+        for path in (self.repos, self.remotes, self.work, base / "home"):
+            path.mkdir(parents=True)
+        (base / "home" / ".gitconfig").write_text(
+            "[user]\n name = test\n email = test@example.invalid\n[init]\n defaultBranch = main\n")
+        for key in list(os.environ):
+            if key.startswith(("AGENT_CMD", "LOCAL_AGENT_CMD", "GIT_", "ROLLOUT_", "RALPH_", "MAX_")):
+                del os.environ[key]
+        os.environ.update(HOME=str(base / "home"), REPOS_ROOT=str(self.repos), RALPH_WORK=str(self.work),
+                          PYTHONDONTWRITEBYTECODE="1")
+        # The template: exact copies of the pinned files.
+        source = lib.files_at(REAL_TEMPLATE, lib.TEMPLATE_COMMIT, lib.probe.CHECKER, lib.probe.TESTS,
+                              lib.probe.FIXTURES)
+        self.files = {path: lib.blob(REAL_TEMPLATE, oid) for path, oid in source.items()}
+        template = base / "template"
+        template.mkdir()
+        git(template, "init", "-q")
+        revision = commit(template, self.files)
+        os.environ.update(ROLLOUT_TEMPLATE=str(template), ROLLOUT_PIN=str(base / "pin.json"),
+                          ROLLOUT_SNAPSHOT=str(base / "snapshot.json"))
+        lib.dump(base / "pin.json", render.make_pin(lib.Config(), revision))
+        self.rows = []
+
+    def add(self, name, files, clone=True, remote=True, **extra):
+        bare = self.remotes / f"{name}.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+        if clone:
+            repo = self.repos / name
+            subprocess.run(["git", "clone", "-q", str(bare), str(repo)], check=True, capture_output=True)
+            commit(repo, {"README.md": f"{name}\n", **files})
+            git(repo, "push", "-q", "origin", "HEAD:main")
+        if not remote:
+            shutil.rmtree(bare)
+        self.rows.append({"id": len(self.rows) + 1, "name": name, "full_name": f"acme/{name}",
+                          "visibility": "public", "default_branch": "main", "archived": False,
+                          "clone_url": str(bare), **extra})
+
+    def snapshot(self, observed="2000-01-01T00:00:00Z", path="snapshot.json"):
+        lib.dump(self.base / path, {"observed_at": observed, "count": len(self.rows),
+                                    "repositories": self.rows})
+
+
+def build(base: Path) -> World:
+    world = World(base)
+    installed = {**world.files, ".github/workflows/ci.yml":
+                 WORKFLOW + "      - run: python3 scripts/plan_preflight.py --all\n"}
+    world.add("templated", {".github/workflows/ci.yml": WORKFLOW, "scripts/check_context.py": "pass\n"})
+    world.add("plain", {"plans/TEMPLATE/steps/s1.md": STEP})  # a template folder is not a plan
+    world.add("secret-project", {}, visibility="private")
+    world.add("current", installed)
+    world.add("divergent", {lib.probe.CHECKER: "print('local change')\n"})
+    world.add("active", {"plans/other/steps/s1.md": STEP})
+    world.add("gone", {}, remote=False)
+    world.add("old", {}, archived=True)
+    world.add("unstaged", {}, clone=False)
+    subprocess.run(["git", "clone", "-q", str(world.remotes / "plain.git"), str(world.repos / "plain-alias")],
+                   check=True, capture_output=True)
+    world.snapshot()
+    return world
+
+
+def edit_inventory(cfg, change):
+    """Forge the frozen inventory and its digest, to prove that the verifier recomputes."""
+    data = json.loads(cfg.inventory.read_text())
+    change(data["rows"])
+    lib.dump(cfg.inventory, data)
+    freeze = json.loads(cfg.freeze.read_text())
+    freeze["inventory_sha256"] = lib.sha256(cfg.inventory.read_bytes())
+    lib.dump(cfg.freeze, freeze)
+
+
+class RolloutTests(unittest.TestCase):
+    def setUp(self):
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        tmp = tempfile.TemporaryDirectory(prefix="rollout-test-")
+        self.addCleanup(tmp.cleanup)
+        self.world = build(Path(tmp.name).resolve())
+        self.cfg = lib.Config()
+
+    def rows(self):
+        return {row["name"]: row for row in render.reconcile(self.cfg)["rows"]}
+
+    def fails(self, pattern, function, *args):
+        with self.assertRaisesRegex(lib.RolloutError, pattern):
+            function(*args)
+
+    def test_dispositions_and_inventory_gate(self):
+        rows = self.rows()
+        self.assertEqual(len(rows), 9)
+        self.assertEqual({n for n, r in rows.items() if r["disposition"] == "adopt"},
+                         {"templated", "plain", "secret-project"})
+        self.assertEqual(rows["current"]["disposition"], "current")
+        self.assertEqual(rows["current"]["proof"]["driver_launches"]["latent-overlap"], 0)
+        self.assertEqual(rows["plain"]["aliases"], ["plain-alias"])
+        for name, reason in (("divergent", "divergent"), ("active", "active plan"), ("gone", "inaccessible"),
+                             ("old", "archived"), ("unstaged", "missing clone")):
+            self.assertEqual(rows[name]["disposition"], "outstanding", name)
+            self.assertIn(reason, rows[name]["reason"])
+        self.fails("pilot wave is missing", check.check_inventory, self.cfg)
+        render.render(self.cfg, "pilot", ["templated", "plain"])
+        self.assertIn("9 identities", check.check_inventory(self.cfg))
+        self.fails("no wave", check.check_prepared, self.cfg)
+        render.render(self.cfg, "fleet")
+        self.assertIn("'wave': 3", check.check_prepared(self.cfg))
+
+        # Routes, CI paths and gates come from the base. Rendering again gives the same bytes.
+        seed = self.cfg.bundle / "seeds"
+        self.assertNotIn("agent:", (seed / "templated/steps/03-integrate.md").read_text())
+        self.assertIn("check_context.py", (seed / "templated/steps/04-verify.md").read_text())
+        self.assertIn("agent: script", (seed / "plain/steps/03-integrate.md").read_text())
+        before = (self.cfg.bundle / "bundle.json").read_bytes()
+        render.render(self.cfg, "pilot", ["templated", "plain"])
+        self.assertEqual((self.cfg.bundle / "bundle.json").read_bytes(), before)
+
+        wave = self.cfg.bundle / "waves/fleet-01.tsv"
+        original = wave.read_bytes()
+        wave.write_bytes(original + (self.cfg.bundle / "waves/pilot.tsv").read_bytes().splitlines()[1] + b"\n")
+        self.fails("digest mismatch", check.check_inventory, self.cfg)
+        wave.write_bytes(original)
+        record = json.loads((self.cfg.bundle / "bundle.json").read_text())
+        entry = record["waves"]["pilot"]
+        record["waves"]["again"] = dict(entry, files=["waves/again.tsv"])
+        copy = (self.cfg.bundle / "waves/pilot.tsv").read_bytes()
+        (self.cfg.bundle / "waves/again.tsv").write_bytes(copy)
+        record["waves"]["again"]["sha256"] = render.tree_digest({"waves/again.tsv": copy})
+        lib.dump(self.cfg.bundle / "bundle.json", record)
+        self.fails("duplicate assignment", check.check_inventory, self.cfg)
+
+    def test_omissions_receipts_snapshot_and_pin(self):
+        self.rows()
+        render.render(self.cfg, "pilot")
+        check.check_inventory(self.cfg)
+        saved = self.cfg.inventory.read_bytes(), self.cfg.freeze.read_bytes()
+
+        def restore():
+            self.cfg.inventory.write_bytes(saved[0])
+            self.cfg.freeze.write_bytes(saved[1])
+
+        edit_inventory(self.cfg, lambda rows: rows.pop())
+        self.fails("omitted", check.check_inventory, self.cfg)
+        restore()
+        edit_inventory(self.cfg, lambda rows: rows.append(rows[0]))
+        self.fails("duplicate", check.check_inventory, self.cfg)
+        restore()
+
+        def claim(rows):
+            row = next(r for r in rows if r["disposition"] == "adopt")
+            row.update(disposition="current", proof={"commit": row["base_sha"]})
+        edit_inventory(self.cfg, claim)
+        self.fails("differ from the pin", check.check_inventory, self.cfg)
+        restore()
+
+        pin = json.loads(self.cfg.pin_file.read_text())
+        pin["files"][lib.probe.CHECKER]["sha256"] = "0" * 64
+        lib.dump(self.cfg.pin_file, pin)
+        self.fails("digest mismatch", check.check_inventory, self.cfg)
+
+        self.cfg.snapshot.write_text("")
+        self.fails("missing or empty", check.frozen, self.cfg)
+        lib.dump(self.cfg.snapshot, {"count": 0, "repositories": []})
+        self.fails("no repositories", check.frozen, self.cfg)
+        self.cfg.snapshot.unlink()
+        self.fails("missing or empty", check.frozen, self.cfg)
+
+    def test_a_conflict_fixture_that_returns_zero_fails(self):
+        tree = self.world.base / "tree"
+        shutil.copytree(self.world.base / "template", tree)
+        (tree / lib.probe.CHECKER).write_text("print('s2 and s3, gate of s2, gate of s4')\n")
+        (tree / lib.probe.TESTS).write_text(
+            "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n")
+        with self.assertRaisesRegex(lib.probe.ProbeError, "latent-overlap: expected exit 1"):
+            lib.probe.cli_probes(tree)
+
+    def test_fanout_children_publication_and_negative_receipts(self):
+        self.rows()
+        render.render(self.cfg, "pilot", ["templated", "plain"])
+        self.fails("fanout verify failed", check.check_wave, self.cfg, "pilot")
+        fake = self.world.base / "fake.py"
+        fake.write_text(FAKE_AGENT)
+        env = dict(os.environ, AGENT_CMD=f"{shlex.quote(sys.executable)} {shlex.quote(str(fake))}",
+                   RALPH_RUNNER=str(self.cfg.runner))
+        fanout = [sys.executable, str(lib.RUNNER_ROOT / "lib/fanout.py")]
+        where = ["--plan-dir", str(self.cfg.bundle), "--wave", "pilot"]
+        for args in (["ready"], ["run", "--agent", "claude", "--jobs", "2", "--child-env", "AGENT_CMD",
+                                 "--child-env", "RALPH_RUNNER"], ["verify"]):
+            proc = subprocess.run([*fanout, args[0], *where, *args[1:]], env=env, capture_output=True,
+                                  text=True, timeout=600)
+            logs = "".join(p.read_text()[-3000:] for p in self.cfg.work.glob("fanout/*/pilot/logs/*.out"))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr + logs)
+        self.fails("publication receipt", check.check_wave, self.cfg, "pilot")
+
+        ids = {row["name"]: row["id"] for row in self.world.rows}
+        receipts = {}
+        for name, how in (("plain", "ancestry"), ("templated", "squash")):
+            repo = self.world.repos / name
+            head = git(repo, "rev-parse", "plan/adopt-plan-preflight")
+            merge = head
+            if how == "squash":
+                merge = git(repo, "commit-tree", f"{head}^{{tree}}", "-p", "main", "-m", "squash")
+            git(repo, "push", "-q", "origin", f"{merge}:refs/heads/main")
+            receipts[name] = {
+                "repo_id": ids[name], "base": "main", "child_head": head, "merge": how, "merge_sha": merge,
+                "ci": {"conclusion": "success", "head_sha": head},
+                "pr": {"merged": True, "repository": f"acme/{name}", "base": "main", "head_sha": head,
+                       "merge_commit_sha": merge}}
+            lib.dump(self.cfg.receipts / f"{ids[name]}.json", receipts[name])
+        self.assertIn("2 published", check.check_wave(self.cfg, "pilot"))
+
+        path = self.cfg.receipts / f"{ids['templated']}.json"
+        for change, pattern in (({"ci": None}, "missing CI proof"), ({"child_head": "0" * 40}, "improper"),
+                                ({"pr": {"merged": False}}, "contradicts")):
+            lib.dump(path, {**receipts["templated"], **change})
+            self.fails(pattern, check.check_wave, self.cfg, "pilot")
+
+        # A squash merge that delivers a different checker.
+        repo = self.world.repos / "templated"
+        git(repo, "checkout", "-q", "-B", "other", receipts["templated"]["merge_sha"])
+        changed = commit(repo, {lib.probe.CHECKER: self.world.files[lib.probe.CHECKER] + b"# changed\n"})
+        git(repo, "push", "-q", "origin", f"{changed}:refs/heads/main")
+        git(repo, "checkout", "-q", "main")
+        lib.dump(path, receipts["templated"])
+        self.fails("differ from the pin", check.check_wave, self.cfg, "pilot")
+
+        self.world.snapshot("2000-01-02T00:00:00Z", "owner-inventory-final.json")
+        self.fails("outstanding", check.check_coverage, self.cfg)
+
+
+if __name__ == "__main__":
+    unittest.main()
