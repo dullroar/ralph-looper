@@ -1,15 +1,15 @@
 ---
 id: 07-prepare-rollout
-status: pending
+status: done
 depends_on: [06-replay]
 touches:
   - plans/run-reliability/fleet
   - plans/run-reliability/records/preflight-baseline.md
 lane: none
 gate: python3 plans/run-reliability/fleet/test_rollout.py && python3 plans/run-reliability/fleet/check_rollout.py inventory && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T03:08:24Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Prepare the parent inventory, child seeds and proof
