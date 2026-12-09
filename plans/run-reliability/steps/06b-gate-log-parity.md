@@ -30,6 +30,29 @@ The pilot and the fleet use the tested runner at `111758559dd4bd6ed18d8f2aa50b06
 
 The gate passes and the step records the commands, results and revision. Keep the gate and scope from the plan branch.
 
+## Evidence
+
+Code and test revision: `6075fec`. Date: 2026-12-08.
+
+`Test-Gate` in `ralph-looper.ps1` now appends the gate stderr to `logs/gate-<step>.out`, after the stdout. It then deletes `logs/gate-<step>.out.err`. Section 4 of `tests/run-pwsh.sh` checks the content, the order, the exit code and the outcome record.
+
+| Command | Result |
+| --- | --- |
+| `bash tests/run-pwsh.sh` (new case, driver before the change) | Failed as expected: `gate stderr is not in the gate log` |
+| `bash tests/run-pwsh.sh` | `PASS (PowerShell)` |
+| `bash tests/run.sh` | `PASS` |
+| `python3 tests/test_long_run.py` | 12 tests, `OK` |
+| `python3 tests/test_target_preflight.py` | 24 tests, `OK` |
+
+Each command ran alone. The permission mode denied the joined gate command and `command -v pwsh`. The PowerShell suite did not print `NOT RUN`, so `pwsh` was present. The driver runs the exact gate.
+
+Other differences and observations (not changed in this step):
+
+- The bash driver mixes gate stdout and stderr in the order of the writes. The PowerShell driver puts all stderr after all stdout.
+- Script and worker logs keep stderr in a separate `.err` file in both drivers. This is not the same defect.
+- A comment in `tests/test_long_run.py` still says that the PowerShell driver puts gate stderr in `.out.err`. The test still passes, because it reads `gate-04-close.out*`. The file is outside `touches`.
+- The observation in [the verification record](../records/verification.md) describes the driver before this change.
+
 ## Resume notes
 
-(none)
+No work remains.
