@@ -1,6 +1,6 @@
 ---
 id: 03-integrate
-status: pending
+status: done
 depends_on: [02-install]
 touches:
   - .github/workflows/context.yml
@@ -11,9 +11,9 @@ touches:
 lane: none
 requirements: [R1]
 gate: python3 plans/adopt-plan-preflight/tools/child.py check-integrate && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T16:08:06Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Run the checker in CI
@@ -26,4 +26,4 @@ evidence: ""
 
 ## Resume notes
 
-(none)
+Gate passed locally. The `check` job of `context.yml` now runs `python3 scripts/plan_preflight.py --all`. The index refresh changed no line endings and no file.
