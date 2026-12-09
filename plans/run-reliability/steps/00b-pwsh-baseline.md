@@ -52,9 +52,22 @@ The first test run in this step started a real agent one time, before the last f
 | `bash tests/run-pwsh.sh` | PASS | 8.8 s |
 | `env -u AGENT_CMD_CLAUDE bash tests/run.sh` | PASS | 12.8 s |
 
+Check after the orchestrator amendment, at revision `7b8a50d`:
+
+| Command | Result |
+| --- | --- |
+| `bash tests/run-pwsh.sh` | PASS |
+| `bash tests/run.sh` | PASS |
+
+- Both suites ran without `env -u`. Each one now removes the inherited overrides itself.
+- The permission mode denied the exact gate as one command. It also denied `command -v pwsh` alone. The PowerShell cases ran and passed, so `pwsh` is installed. The driver runs the exact gate.
+- The wall times in the table above are from revision `90ad056`. This check did not measure them again.
+
 ## Resume notes
 
-The code work is complete. One problem remains for the orchestrator.
+The amendment removed the blocker below. No code work remains. The driver must run the exact gate. The notes below are history.
+
+The earlier workers reported one problem for the orchestrator.
 
 - The launch environment of this loop sets `AGENT_CMD_CLAUDE`. The driver passes it to the gate.
 - `tests/run.sh` does not unset it. The file is outside `touches`.
