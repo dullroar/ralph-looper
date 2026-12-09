@@ -80,9 +80,37 @@ def waves(cfg: lib.Config, inventory: dict) -> dict[str, list[str]]:
     return result
 
 
+def check_pilot_size(cfg: lib.Config, inventory: dict, snapshot: dict, in_pilot: list[str]) -> None:
+    """The pilot has two targets. An add-to-pilot decision of the owner allows each added target."""
+    ids = {row["name"]: row["id"] for row in inventory["rows"]}
+    authorized = {d["repo_id"] for d in lib.load_decisions(cfg, snapshot) if d["kind"] == "add-to-pilot"}
+    path = cfg.bundle / "bundle.json"
+    entry = lib.load(path, "bundle record")["waves"].get("pilot", {}) if path.is_file() else {}
+    added = [item.get("name") for item in entry.get("added", [])]
+    for name in added:
+        require(name in in_pilot and ids.get(name) in authorized,
+                f"pilot target {name} was added without an owner decision")
+    base = [name for name in in_pilot if name not in added]
+    ready = [r for r in inventory["rows"] if r["disposition"] == "adopt"]
+    require(len(base) <= 2, f"the pilot has {len(base)} targets without an owner decision: the limit is two")
+    require(len(base) >= min(2, len(ready)), "the pilot wave is missing or too small")
+
+
+def check_decided_adoptions(cfg: lib.Config, inventory: dict, snapshot: dict) -> None:
+    """An adopt row that has active plans needs an owner decision that names each plan."""
+    named = {d["repo_id"]: set(d["plans"]) for d in lib.load_decisions(cfg, snapshot)
+             if d["kind"] == "adopt-with-active-plan"}
+    for row in inventory["rows"]:
+        if row["disposition"] == "adopt" and row.get("active_plans"):
+            require(row.get("decision") == "adopt-with-active-plan"
+                    and set(row["active_plans"]) <= named.get(row["id"], set()),
+                    f"{row['name']}: adopted with an active plan and no owner decision")
+
+
 def check_inventory(cfg: lib.Config) -> str:
     pin = lib.load_pin(cfg)
-    inventory, _ = frozen(cfg)
+    inventory, snapshot = frozen(cfg)
+    check_decided_adoptions(cfg, inventory, snapshot)
     require(inventory.get("pin") == pin["commit"], "the inventory uses a different source pin")
     assigned = waves(cfg, inventory)
     for row in inventory["rows"]:
@@ -100,9 +128,8 @@ def check_inventory(cfg: lib.Config) -> str:
                     f"{row['name']}: improper success receipt")
             require(lib.prove(repo, row["base_sha"], pin, cfg.runner) == row["proof"],
                     f"{row['name']}: improper success receipt: the proof differs")
-    ready = [r for r in inventory["rows"] if r["disposition"] == "adopt"]
     in_pilot = assigned.get("pilot", [])
-    require(len(in_pilot) >= min(2, len(ready)), "the pilot wave is missing or too small")
+    check_pilot_size(cfg, inventory, snapshot, in_pilot)
     counts = Counter(row["disposition"] for row in inventory["rows"])
     return (f"inventory: {len(inventory['rows'])} identities, "
             + ", ".join(f"{k} {counts[k]}" for k in DISPOSITIONS) + f", pilot {len(in_pilot)}")
@@ -186,10 +213,11 @@ def verify_waves(cfg: lib.Config, pin: dict, inventory: dict, selected: dict[str
 def check_wave(cfg: lib.Config, kind: str) -> str:
     require(kind in ("pilot", "fleet"), "wave must be pilot or fleet")
     pin = lib.load_pin(cfg)
-    inventory, _ = frozen(cfg)
+    inventory, snapshot = frozen(cfg)
     assigned = waves(cfg, inventory)
     if kind == "pilot":
         require(assigned.get("pilot"), "empty pilot")
+        check_pilot_size(cfg, inventory, snapshot, assigned["pilot"])
         done = verify_waves(cfg, pin, inventory, {"pilot": assigned["pilot"]})
         return f"wave pilot: {len(done)} published targets verified"
     check_prepared(cfg)

@@ -111,6 +111,7 @@ class Config:
         self.runner = Path(env.get("RALPH_RUNNER") or RUNNER_ROOT / "ralph-looper").resolve()
         self.pin_file = Path(env.get("ROLLOUT_PIN") or FLEET / "pin.json")
         self.template = Path(env.get("ROLLOUT_TEMPLATE") or self.repos / "repo-template")
+        self.decisions = Path(env.get("ROLLOUT_DECISIONS") or runtime / "operator" / "owner-decisions.json")
         self.inventory = self.root / "inventory.json"
         self.freeze = self.root / "freeze.json"
         self.bundle = self.root / PARENT  # fanout uses the last component in its state key
@@ -129,6 +130,38 @@ def read_snapshot(path: Path) -> dict:
                     ("id", "name", "full_name", "visibility", "default_branch", "clone_url"))
                 and "archived" in repo, f"owner snapshot row is incomplete: {repo.get('name')}")
     return data
+
+
+DECISION_KINDS = ("adopt-with-active-plan", "add-to-pilot")
+
+
+def load_decisions(cfg: Config, snapshot: dict) -> list[dict]:
+    """Read the owner decision record. A missing file means no decisions. Anything else wrong is an error."""
+    if not cfg.decisions.exists():
+        return []
+    data = load(cfg.decisions, "owner decision record")
+    require(isinstance(data, dict) and data.get("schema") == 1 and isinstance(data.get("decisions"), list),
+            "owner decision record is malformed: expected schema 1 and a decisions list")
+    names = {r["id"]: r["name"] for r in snapshot["repositories"]}
+    seen = set()
+    for item in data["decisions"]:
+        require(isinstance(item, dict), "owner decision record is malformed: a decision is not an object")
+        kind = item.get("kind")
+        require(kind in DECISION_KINDS, f"owner decision record has an unknown kind: {kind!r}")
+        repo_id = item.get("repo_id")
+        require(isinstance(repo_id, int) and not isinstance(repo_id, bool) and repo_id in names,
+                f"owner decision record names a repository that is not in the snapshot: {repo_id!r}")
+        require(item.get("name") == names[repo_id], f"owner decision record: the name differs from the snapshot (id {repo_id})")
+        for key in ("reason", "decided_by", "date"):
+            require(isinstance(item.get(key), str) and item[key], f"owner decision record: missing {key} (id {repo_id})")
+        require(item["decided_by"] == "owner", f"owner decision record: not decided by the owner (id {repo_id})")
+        if kind == "adopt-with-active-plan":
+            plans = item.get("plans")
+            require(isinstance(plans, list) and plans and all(isinstance(p, str) and p for p in plans),
+                    f"owner decision record: {kind} needs a list of plans (id {repo_id})")
+        require((repo_id, kind) not in seen, f"owner decision record: duplicate {kind} for id {repo_id}")
+        seen.add((repo_id, kind))
+    return data["decisions"]
 
 
 def identity_of(url: str) -> str:

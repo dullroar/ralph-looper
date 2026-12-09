@@ -57,6 +57,17 @@ python3 lib/fanout.py run --plan-dir "$plan_bundle" --wave "$wave" --runner "$te
 
 The child verify step fails without `RALPH_RUNNER`. A target with a workflow has an agent step `03-integrate`. A target without a workflow uses only script steps. The child name is `adopt-plan-preflight` in each target, also in the parent repository.
 
+## Owner decisions
+
+The owner can record decisions in `operator/owner-decisions.json` (outside Git, `schema` 1). `reconcile` reads it. A missing file means no decisions. A malformed file, an unknown `kind` or an unknown `repo_id` is an error.
+
+| `kind` | Effect |
+| --- | --- |
+| `adopt-with-active-plan` | A target whose active plans are all in `plans` is `adopt`, not busy. The row keeps `active_plans` and sets `decision`. The other rules still apply. |
+| `add-to-pilot` | Allows `render.py render pilot --add <name>`. The command appends the target to the pilot wave, also after a run. It refuses a target that is not `adopt` or is in a wave. The old wave file and digest stay in `bundle.json` (`history`) and `replaced/`. |
+
+Both gates accept a pilot of three only when an `add-to-pilot` decision names each added target. Without it, the limit is two. Fanout then provisions the new row and reuses the verified children.
+
 ## Publication receipt
 
 Write one JSON file for each published target. Take the PR and CI values from the host.

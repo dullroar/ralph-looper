@@ -68,7 +68,7 @@ class World:
             if key.startswith(("AGENT_CMD", "LOCAL_AGENT_CMD", "GIT_", "ROLLOUT_", "RALPH_", "MAX_")):
                 del os.environ[key]
         os.environ.update(HOME=str(base / "home"), REPOS_ROOT=str(self.repos), RALPH_WORK=str(self.work),
-                          PYTHONDONTWRITEBYTECODE="1")
+                          PYTHONDONTWRITEBYTECODE="1", ROLLOUT_DECISIONS=str(base / "decisions.json"))
         # The template: exact copies of the pinned files.
         source = lib.files_at(REAL_TEMPLATE, lib.TEMPLATE_COMMIT, lib.probe.CHECKER, lib.probe.TESTS,
                               lib.probe.FIXTURES)
@@ -223,6 +223,109 @@ class RolloutTests(unittest.TestCase):
         self.fails("no repositories", check.frozen, self.cfg)
         self.cfg.snapshot.unlink()
         self.fails("missing or empty", check.frozen, self.cfg)
+
+    # ---- owner decisions ----
+
+    def decide(self, *items, raw=None):
+        ids = {row["name"]: row["id"] for row in self.world.rows}
+        records = []
+        for name, kind, extra in items:
+            records.append({"repo_id": ids.get(name, 999), "name": name, "kind": kind, "reason": "test",
+                            "decided_by": "owner", "date": "2000-01-01", **extra})
+        self.cfg.decisions.parent.mkdir(parents=True, exist_ok=True)
+        self.cfg.decisions.write_text(raw if raw is not None else json.dumps({"schema": 1, "decisions": records}))
+
+    def refreeze(self):
+        return {row["name"]: row for row in render.reconcile(self.cfg, refreeze=True)["rows"]}
+
+    def test_decision_allows_an_active_plan_but_only_the_named_plans(self):
+        self.rows()
+        self.decide(("active", "adopt-with-active-plan", {"plans": ["other"]}))
+        row = self.refreeze()["active"]
+        self.assertEqual((row["disposition"], row["active_plans"], row["decision"]),
+                         ("adopt", ["other"], "adopt-with-active-plan"))
+        render.render(self.cfg, "pilot", ["templated", "active"])
+        self.assertIn("pilot 2", check.check_inventory(self.cfg))
+        # The other rules still apply, and the gate needs the decision.
+        self.cfg.decisions.unlink()
+        self.fails("no owner decision", check.check_inventory, self.cfg)
+        self.decide(("active", "adopt-with-active-plan", {"plans": ["unrelated"]}))
+        row = self.refreeze()["active"]
+        self.assertEqual(row["disposition"], "outstanding")
+        self.assertIn("active plan", row["reason"])
+        self.decide(("divergent", "adopt-with-active-plan", {"plans": ["other"]}))
+        self.assertIn("divergent", self.refreeze()["divergent"]["reason"])
+
+    def test_a_bad_decision_record_is_an_error(self):
+        self.rows()
+        good = ("active", "adopt-with-active-plan", {"plans": ["other"]})
+        cases = ((dict(raw="{"), "not valid JSON"), (dict(raw='{"schema": 2, "decisions": []}'), "malformed"),
+                 (dict(raw='{"schema": 1, "decisions": [1]}'), "malformed"),
+                 ((("active", "invent", {}),), "unknown kind"),
+                 ((("unknown-repo", "add-to-pilot", {}),), "not in the snapshot"),
+                 ((("active", "adopt-with-active-plan", {}),), "needs a list of plans"),
+                 ((good, good), "duplicate"))
+        for case, pattern in cases:
+            with self.subTest(pattern=pattern):
+                if isinstance(case, dict):
+                    self.decide(**case)
+                else:
+                    self.decide(*case)
+                self.fails(pattern, render.reconcile, self.cfg, False, True)
+        self.cfg.decisions.unlink()
+        self.assertEqual(self.refreeze()["active"]["disposition"], "outstanding")
+
+    def test_add_to_a_pilot_that_has_fanout_state(self):
+        self.decide(("secret-project", "add-to-pilot", {}), ("active", "add-to-pilot", {}),
+                    ("current", "add-to-pilot", {}), ("templated", "add-to-pilot", {}))
+        self.rows()
+        render.render(self.cfg, "pilot", ["templated", "plain"])
+        (self.cfg.work / "fanout" / lib.PARENT / "pilot").mkdir(parents=True)
+        self.fails("fanout state", render.set_aside, self.cfg, "pilot")
+        before = (self.cfg.bundle / "waves/pilot.tsv").read_bytes()
+        old = json.loads((self.cfg.bundle / "bundle.json").read_text())["waves"]["pilot"]
+        # An added target must be ready, not in a wave and named by a decision.
+        for name, pattern in (("active", "not ready"), ("current", "not ready"), ("templated", "already in a wave"),
+                              ("nobody", "not in the inventory")):
+            self.fails(pattern, render.render, self.cfg, "pilot", None, 2, False, name)
+        self.assertEqual((self.cfg.bundle / "waves/pilot.tsv").read_bytes(), before)
+        self.decide(("active", "add-to-pilot", {}))
+        self.fails("no add-to-pilot decision", render.render, self.cfg, "pilot", None, 2, False, "secret-project")
+        self.decide(("secret-project", "add-to-pilot", {}))
+
+        self.assertEqual(render.render(self.cfg, "pilot", add="secret-project"), ["pilot"])
+        after = (self.cfg.bundle / "waves/pilot.tsv").read_bytes()
+        self.assertEqual(after.splitlines()[:3], before.splitlines())
+        self.assertTrue(after.splitlines()[3].startswith(b"secret-project\t"))
+        entry = json.loads((self.cfg.bundle / "bundle.json").read_text())["waves"]["pilot"]
+        self.assertNotEqual(entry["sha256"], old["sha256"])
+        self.assertEqual(entry["history"][0]["sha256"], old["sha256"])
+        self.assertEqual([a["name"] for a in entry["added"]], ["secret-project"])
+        self.assertTrue((self.cfg.root / "replaced" / old["sha256"] / "waves/pilot.tsv").is_file())
+        self.assertIn("pilot 3", check.check_inventory(self.cfg))
+        self.fails("already in a wave", render.render, self.cfg, "pilot", None, 2, False, "secret-project")
+
+        # Fanout sees the new row as a target to provision.
+        proc = subprocess.run([sys.executable, str(lib.RUNNER_ROOT / "lib/fanout.py"), "ready", "--plan-dir",
+                               str(self.cfg.bundle), "--wave", "pilot"],
+                              env=dict(os.environ, RALPH_RUNNER=str(self.cfg.runner)), capture_output=True,
+                              text=True, timeout=600)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("secret-project: ready seed", proc.stdout)
+
+        # A target that no decision names fails the gate.
+        self.cfg.decisions.unlink()
+        self.fails("without an owner decision", check.check_inventory, self.cfg)
+
+    def test_a_third_pilot_target_needs_a_decision(self):
+        self.rows()
+        render.render(self.cfg, "pilot", ["templated", "plain"])
+        render.set_aside(self.cfg, "pilot")
+        rows = self.rows()
+        render.write_wave(self.cfg, lib.load_pin(self.cfg), "pilot",
+                          [rows[n] for n in ("templated", "plain", "secret-project")])
+        self.fails("limit is two", check.check_inventory, self.cfg)
+        self.fails("limit is two", check.check_wave, self.cfg, "pilot")
 
     def test_a_conflict_fixture_that_returns_zero_fails(self):
         tree = self.world.base / "tree"
