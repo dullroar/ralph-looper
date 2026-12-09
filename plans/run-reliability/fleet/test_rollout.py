@@ -537,5 +537,100 @@ class RoutedDocsTests(unittest.TestCase):
         self.assertIn("front matter", run(child, "check-integrate").stderr)
 
 
+SCHEDULED = """name: readme
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo update
+"""
+DOCKERFILE = "FROM python:3.12-slim\nWORKDIR /app\nCOPY tests ./tests\nCOPY scripts/other.py ./scripts/other.py\n"
+ALLOWLIST = "*\n!tests\n!scripts/other.py\n"
+
+
+class CiTriggerTests(unittest.TestCase):
+    """Fleet findings: a scheduled write workflow is no CI, and a Docker test image can miss the checker."""
+
+    def test_workflow_qualification(self):
+        qualifies = child_module().workflow_qualifies
+        self.assertTrue(qualifies(WORKFLOW))
+        self.assertTrue(qualifies("on: pull_request\njobs: {}\n"))
+        self.assertTrue(qualifies("on:\n  pull_request:\n    branches: [main]\npermissions:\n  contents: read\n"))
+        self.assertTrue(qualifies("on: [push, pull_request]\n"))
+        self.assertFalse(qualifies(SCHEDULED))
+        self.assertFalse(qualifies("on: [pull_request]\npermissions:\n  contents: write\n"))
+        self.assertFalse(qualifies("on: pull_request\njobs:\n  a:\n    permissions: write-all\n"))
+        self.assertFalse(qualifies("on:\n  push:\n    branches: [main]\n"))
+        self.assertFalse(qualifies("on:\n  pull_request:\n    paths: ['docs/**']\n"))
+
+    def test_scheduled_only_target_gets_the_new_workflow_and_the_old_check_fails(self):
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        tmp = tempfile.TemporaryDirectory(prefix="rollout-ci-")
+        self.addCleanup(tmp.cleanup)
+        world = World(Path(tmp.name).resolve())
+        world.add("cron-only", {".github/workflows/readme.yml": SCHEDULED})
+        world.snapshot()
+        cfg = lib.Config()
+        row = {r["name"]: r for r in render.reconcile(cfg)["rows"]}["cron-only"]
+        info = row["content"]
+        self.assertEqual((info["workflows"], info["other_workflows"], info["ci"]),
+                         ([], [".github/workflows/readme.yml"], False))
+        seed = render.seed_for(cfg, lib.load_pin(cfg), row)
+        target = json.loads(seed["reference/target.json"])
+        self.assertEqual(target["workflow"], ".github/workflows/plan-preflight.yml")
+        self.assertIn("agent: script", seed["steps/03-integrate.md"].decode())
+        self.assertNotIn("readme.yml", seed["steps/03-integrate.md"].decode())
+
+        repo = cfg.repos / "cron-only"
+        (repo / "plans" / lib.CHILD / "reference").mkdir(parents=True)
+        (repo / "plans" / lib.CHILD / "reference/target.json").write_bytes(seed["reference/target.json"])
+
+        def run(*args):
+            return subprocess.run([sys.executable, str(FLEET / "child.py"), *args], cwd=repo,
+                                  capture_output=True, text=True)
+
+        self.assertEqual(run("integrate").returncode, 0)
+        self.assertEqual(run("check-integrate").returncode, 0)
+        # The old failure: the agent added the command to the scheduled job and left the new file out.
+        new = repo / ".github/workflows/plan-preflight.yml"
+        new.unlink()
+        old = repo / ".github/workflows/readme.yml"
+        old.write_text(SCHEDULED + "      - run: python3 scripts/plan_preflight.py --all\n")
+        target["workflow"] = ".github/workflows/readme.yml"
+        (repo / "plans" / lib.CHILD / "reference/target.json").write_text(json.dumps(target))
+        self.assertIn("does not run on pull requests", run("check-integrate").stderr)
+
+    def test_docker_image_facts(self):
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        tmp = tempfile.TemporaryDirectory(prefix="rollout-docker-")
+        self.addCleanup(tmp.cleanup)
+        world = World(Path(tmp.name).resolve())
+        world.add("image", {"docker/Dockerfile.test": DOCKERFILE, ".dockerignore": ALLOWLIST})
+        world.add("whole-scripts", {"Dockerfile": DOCKERFILE + "COPY scripts ./scripts\n"})
+        world.add("no-docker", {})
+        world.snapshot()
+        cfg = lib.Config()
+        facts = {n: lib.docker_facts(cfg.repos / n, "HEAD") for n in ("image", "whole-scripts", "no-docker")}
+        self.assertEqual(facts["image"], {"dockerfiles": ["docker/Dockerfile.test"], "allowlist": ".dockerignore",
+                                          "touches": [".dockerignore", "docker/Dockerfile.test"]})
+        self.assertEqual(facts["whole-scripts"]["dockerfiles"], [])
+        self.assertEqual(facts["no-docker"], {"dockerfiles": [], "allowlist": "", "touches": []})
+        rows = {r["name"]: r for r in render.reconcile(cfg)["rows"]}
+        self.assertEqual(rows["image"]["content"]["docker"], facts["image"])
+
+
+def child_module():
+    import child
+    return child
+
+
 if __name__ == "__main__":
     unittest.main()
