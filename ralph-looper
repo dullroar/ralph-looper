@@ -14,8 +14,10 @@
 # State: plan and step files are in Git (branch plan/<plan>). Everything else (log, usage ledger,
 # locks, worktrees) is in ${RALPH_WORK:-$HOME/repo-work}/<repo>/<plan>/ . Never inside the repo.
 # You can kill this script at any time. Run it again, with any agent, to continue.
-# Exit codes: 0 all steps done, 3 already running, 10 stopped early, 11 blocked,
-#             12 waiting for operator, 75 usage limit (handoff).
+# A retained step worktree does not start again if the plan changed its contract (AMENDED STEP) or if
+# it is not eligible now (HELD STEP). See lib/resume_step.py.
+# Exit codes: 0 all steps done, 3 already running, 10 stopped early, 11 blocked (also an amended or
+#             held step), 12 waiting for operator, 75 usage limit (handoff).
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -34,7 +36,7 @@ while [ $# -gt 0 ]; do
     --max-iterations) max_iter="$2"; shift 2 ;;
     --status|--pause|--resume) mode="${1#--}"; shift ;;
     --capabilities) printf '%s\n' step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced; exit 0 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "ralph-looper: unknown argument '$1'" >&2; exit 2 ;;
   esac
 done
@@ -392,6 +394,7 @@ say "start: repo=$REPO_NAME plan=$plan agent=$agent jobs=$jobs work=$WORK"
 iter=0 stall=0 result=0
 skip=() waiting_ops=()   # steps not to start again in this run: operator steps that wait, agents not available
 in_list() { local x="$1"; shift; for y in "$@"; do [ "$x" = "$y" ] && return 0; done; return 1; }
+notes=() amended=() said=()   # retained steps that must not start (checked again in each batch)
 while :; do
   [ -f "$WORK/PAUSE" ] && { say "PAUSE found. Run --resume."; result=10; break; }
   [ -f "$WORK/STOP" ] && { say "STOP found."; result=10; break; }
@@ -401,25 +404,44 @@ while :; do
   fi
 
   # steps whose worktree exists and that are not done on the plan branch: resume first
-  active=()
+  retained=()
   for d in "$WT"/*/; do
     sid="$(basename "$d")"; [ "$sid" = _plan ] && continue
     st="$($PICK field "$(step_file_in "$PWT" "$sid")" status 2>/dev/null)"
     if [ "$st" = done ]; then git -C "$REPO" worktree remove --force "$d"; git -C "$REPO" branch -q -D "step/$plan/$sid" 2>/dev/null; continue; fi
     [ "$st" = blocked ] && continue
     in_list "$sid" "${skip[@]}" && continue
-    active+=("$sid")
+    retained+=("$sid")
   done
+  # A retained step starts again only with an unchanged contract and if it is still eligible.
+  # A step that does not start uses no slot and no attempt, and the picker must not select it.
+  active=() notes=() amended=() passed=()
+  if [ "${#retained[@]}" -gt 0 ]; then
+    verdicts="$(python3 -I "$HERE/lib/resume_step.py" "$REPO" "$plan" "$WORK" "${retained[@]}")" ||
+      { say "cannot check the retained steps; no worker started"; result=11; break; }
+    while IFS=$'\t' read -r verdict sid note; do
+      case "$verdict" in
+        resume) active+=("$sid"); continue ;;
+        defer) passed+=("$sid"); continue ;;
+        amended) note="AMENDED STEP $sid: $note"; amended+=("$sid") ;;
+        *) note="HELD STEP $sid: $note" ;;
+      esac
+      passed+=("$sid"); notes+=("$note")
+      in_list "$note" "${said[@]}" || { say "$note"; said+=("$note"); }
+    done <<< "$verdicts"
+  fi
   active=("${active[@]:0:$jobs}")
   batch=("${active[@]}")
   if [ "${#batch[@]}" -lt "$jobs" ]; then
+    skipped=("${skip[@]}" "${passed[@]}")
     while IFS= read -r line; do
       [ -n "$line" ] && batch+=("$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "$line")")
-    done < <($PICK ready "$PLAN_DIR" --max "$jobs" --active "$(IFS=,; echo "${active[*]:-}")" --skip "$(IFS=,; echo "${skip[*]:-}")")
+    done < <($PICK ready "$PLAN_DIR" --max "$jobs" --active "$(IFS=,; echo "${active[*]:-}")" --skip "$(IFS=,; echo "${skipped[*]:-}")")
   fi
   if [ "${#batch[@]}" -eq 0 ]; then
     summary="$($PICK summary "$PLAN_DIR")"; code=$?
     say "no step to run: $summary"
+    [ "$code" != 0 ] && [ "${#amended[@]}" -gt 0 ] && say "WAITING FOR AMENDMENT RECONCILIATION: ${amended[*]} (not an operator gate)"
     if [ "$code" = 0 ]; then say "ALL STEPS DONE"; result=0
     elif [ "${#waiting_ops[@]}" -gt 0 ] || [ "$code" = 12 ]; then
       say "WAITING FOR OPERATOR: ${waiting_ops[*]:-} (do the action, then run again)"; result=12
@@ -458,5 +480,6 @@ while :; do
   [ "$stall" -ge "${MAX_STALL:-6}" ] && { say "stall breaker: $stall batches without progress"; result=11; break; }
   sleep "${SLEEP_SECS:-1}"
 done
+for note in "${notes[@]}"; do say "$note"; done   # repeat at exit: revisions and next action
 say "finished (exit $result). spent \$$(spent_usd). log: $WORK/driver.out"
 exit "$result"
