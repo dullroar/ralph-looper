@@ -1,6 +1,6 @@
 ---
 id: 04b-reconcile
-status: pending
+status: done
 depends_on: [04-resume-amendment]
 touches:
   - ralph-looper
@@ -11,9 +11,9 @@ touches:
   - tests/run-pwsh.sh
 lane: none
 gate: python3 tests/test_resume_amendment.py && bash tests/run.sh && command -v pwsh && bash tests/run-pwsh.sh
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T02:23:48Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Reconcile a stopped step with its committed amendment
