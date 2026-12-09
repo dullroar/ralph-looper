@@ -10,5 +10,6 @@ This folder holds documents for humans. Edit this index by hand.
 | [fanout.md](fanout.md) | The fan-out tool: run child plans in other repositories. |
 | [controls-adoption.md](controls-adoption.md) | How this repository adopts the pinned deterministic controls, and how to roll back. |
 | [prit.md](prit.md) | The `/prit` skill: commit check, push, PR, merge and cleanup in five scripts. |
+| [plan-preflight.md](plan-preflight.md) | The plan preflight checker: the command for one plan and for all plans. |
 
 For the main guide, see the [README](../README.md).

@@ -31,6 +31,8 @@ jobs:
           fetch-depth: 0
       - name: Check indexes, plans, links and secrets
         run: python3 scripts/check_context.py
+      - name: Plan preflight on all plans
+        run: python3 scripts/plan_preflight.py --all
       - name: Secret guard on all tracked files
         run: python3 scripts/secret_guard.py --tracked
       - name: Secret guard on every commit of the pull request
