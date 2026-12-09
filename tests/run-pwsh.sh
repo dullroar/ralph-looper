@@ -47,4 +47,76 @@ touch "$TMP/marker"
 rc=0; "${LOOP[@]}" > "$TMP/run2.out" 2>&1 || rc=$?
 [ "$rc" = 0 ] || { cat "$TMP/run2.out"; fail "exit $rc, expected 0"; }
 git show plan/pw:plans/pw/steps/03-op.md | grep -q 'operator step, driver-verified' || fail "operator evidence wrong"
+outcome() {  # outcome PLAN STEP [key=JSON]... : check the last outcome record of STEP
+  local pl="$1"; shift
+  python3 -I "$HERE/tests/test_report.py" --check-outcome "$RALPH_WORK/demo/$pl/ledger.jsonl" "$@" || { cat "$RALPH_WORK/demo/$pl/driver.out"; fail "outcome record of $pl"; }
+}
+outcome pw 01-agent 'stage="merge"' 'disposition="merged"' 'gate="pass"' gate_exit=0 worker_exit=0 launched=true
+outcome pw 02-script 'route="script"' 'stage="merge"' 'disposition="merged"' worker_exit=0
+outcome pw 03-op 'stage="merge"' 'disposition="merged"' launched=false worker_exit=null
+grep '"kind": "outcome"' "$RALPH_WORK/demo/pw/ledger.jsonl" | grep -q '"disposition": "wait"' || fail "no operator wait record"
+
+echo "== 3. outcome records of failed attempts =="
+plan2() {  # plan2 PLAN ID GATE [LOOP.YAML LINES] [STEP FRONT MATTER LINES]
+  mkdir -p "plans/$1/steps"; echo "# goal" > "plans/$1/goal.md"
+  printf -- '---\ngist: "Read me when: test"\n---\n# plan\n' > "plans/$1/plan.md"
+  printf 'gate_shell: bash\nmax_attempts: 1\n%s' "${4:-}" > "plans/$1/loop.yaml"
+  printf -- '---\nid: %s\nstatus: pending\ndepends_on: []\ntouches:\n  - %s.out\nlane: none\ngate: %s\n%s---\n# %s\n' \
+    "$2" "$2" "$3" "${5:-}" "$2" > "plans/$1/steps/$2.md"
+}
+plan2 nonzero 01-z "exit 7"
+plan2 gatetime 01-t "sleep 20" $'gate_timeout_minutes: 0.02\n'
+plan2 slowagent 01-w "test -f 01-w.out" $'step_timeout_minutes: 0.02\n'
+plan2 outside 01-x "test -f 01-x.out"
+plan2 editgate 01-e "test -f 01-e.out"
+plan2 secret 01-k "test -f 01-k.out"
+plan2 conflict 01-m "test -f 01-m.out"
+plan2 nolocal 01-n "test -f 01-n.out" "" $'agent: local\n'
+git add -A; git commit -q -m plans
+printf '#!/usr/bin/env bash\ncat > /dev/null\nexit 3\n' > "$TMP/fail-agent.sh"
+printf '#!/usr/bin/env bash\ncat > /dev/null\nsleep 20\n' > "$TMP/slow-agent.sh"
+cat > "$TMP/secret-agent.sh" <<'AGENT'
+#!/usr/bin/env bash
+cat > /dev/null
+{ printf '%s\n' "-----BEGIN ""PRIVATE KEY-----"; echo "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="; printf '%s\n' "-----END ""PRIVATE KEY-----"; } > "${RALPH_STEP}.out"
+git add -A && git commit -q -m "fake: ${RALPH_STEP}"
+printf '{"result":"done","total_cost_usd":0.01}\n'
+AGENT
+cat > "$TMP/conflict-agent.sh" <<'AGENT'
+#!/usr/bin/env bash
+cat > /dev/null
+echo "from the step" > 01-m.out; git add -A; git commit -q -m "fake: step"
+P="$RALPH_WORK/demo/conflict/worktrees/_plan"
+echo "from the plan" > "$P/01-m.out"; git -C "$P" add 01-m.out; git -C "$P" commit -q -m "fake: plan"
+printf '{"result":"done","total_cost_usd":0.01}\n'
+AGENT
+run_plan() {  # run_plan PLAN [ENV...] : one batch; output in $TMP/<plan>.out
+  local pl="$1"; shift
+  env "$@" pwsh -NoProfile -File "$HERE/ralph-looper.ps1" -Repo "$R" -Plan "$pl" -MaxIterations 1 > "$TMP/$pl.out" 2>&1 || true
+}
+not_merged() { git show "plan/$1:$2.out" >/dev/null 2>&1 && fail "$1: work of a failed step merged"; return 0; }
+
+run_plan nonzero AGENT_CMD="bash $TMP/fail-agent.sh; exit \$LASTEXITCODE"
+outcome nonzero 01-z 'stage="gate"' 'disposition="failed"' gate_exit=7 gate_timeout=false worker_exit=3 worker_timeout=false
+grep -q 'gate FAILED (gate exit 7, worker exit 3,' "$RALPH_WORK/demo/nonzero/driver.out" || fail "gate and worker exit not separate"
+not_merged nonzero 01-z
+run_plan gatetime
+outcome gatetime 01-t 'stage="gate"' gate_exit=124 gate_timeout=true worker_exit=0 merged_head=null
+not_merged gatetime 01-t
+run_plan slowagent AGENT_CMD="bash $TMP/slow-agent.sh"
+outcome slowagent 01-w 'stage="gate"' worker_exit=124 worker_timeout=true gate_exit=1 gate_timeout=false
+run_plan outside FAKE_MODE=outside
+outcome outside 01-x 'stage="scope"' 'disposition="failed"' 'gate="pass"' gate_exit=0 merged_head=null
+not_merged outside 01-x
+run_plan editgate FAKE_MODE=editgate
+outcome editgate 01-e 'stage="contract"' 'changed_keys=["gate"]' 'gate="none"' gate_exit=null
+not_merged editgate 01-e
+run_plan secret AGENT_CMD="bash $TMP/secret-agent.sh"
+outcome secret 01-k 'stage="secret-guard"' 'disposition="failed"' 'gate="pass"' merged_head=null
+not_merged secret 01-k
+run_plan conflict AGENT_CMD="bash $TMP/conflict-agent.sh"
+outcome conflict 01-m 'stage="merge"' 'disposition="failed"' 'gate="pass"' merged_head=null
+NOLOCAL_PATH="$(printf '%s' "$PATH" | tr ':' '\n' | while IFS= read -r d; do [ -n "$d" ] && [ ! -e "$d/local-coder-agent" ] && printf '%s:' "$d"; done)"
+run_plan nolocal PATH="${NOLOCAL_PATH%:}"
+outcome nolocal 01-n 'stage="route"' 'disposition="unavailable"' launched=false worker_exit=null
 echo "PASS (PowerShell)"

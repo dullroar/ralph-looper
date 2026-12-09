@@ -4,7 +4,8 @@
 Usage: report.py [--ledger FILE]... [--work DIR] [--by plan|repo] [--format md|tsv|json] [--strict]
 
 Without --ledger, the tool reads every `ledger.jsonl` under --work (default $RALPH_WORK, else ~/repo-work).
-A run line has `route`, `attempt` and `gate`. A gate line ({kind: gate}) gives the gate result of
+A run line has `route`, `attempt` and `gate`. A line with a `kind` is not a launch (see usage.py).
+A gate line ({kind: gate}) gives the gate result of
 one attempt. The tool joins them by (ledger, step, attempt). Old lines without these fields count as
 attempts with an unknown gate. A malformed line is counted and reported. With --strict it is an error.
 The output has no prompts, no paths and no user names.
@@ -57,7 +58,7 @@ def summarize(ledgers: list[pathlib.Path], by: str) -> tuple[list[dict], int]:
             if r.get("kind") == "gate":
                 gates[(r.get("step"), r.get("attempt"))] = r.get("gate", "none")
         for r in rows:
-            if r.get("kind") == "gate":
+            if r.get("kind"):  # gate, start and outcome records are not launches
                 continue
             g = groups.setdefault(group_key(r, by, ledger), {
                 "steps": set(), "attempts": 0, "first": 0, "first_pass": 0, "secs": [], "tok_in": 0,

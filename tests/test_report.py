@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Run me when: I changed lib/report.py or the ledger fields in lib/usage.py.
-Tests the route report with ledger fixtures. Needs only python3."""
+Tests the route report and the attempt records with ledger fixtures. Needs only python3.
+
+The driver tests use one more mode:
+  test_report.py --check-outcome LEDGER STEP [key=JSON]...
+It checks the last outcome record of STEP, and the identity rules of all records in the ledger."""
 import json
 import pathlib
 import subprocess
@@ -9,6 +13,46 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 REPORT = HERE / "lib" / "report.py"
+USAGE = HERE / "lib" / "usage.py"
+
+
+def check_outcome(ledger: str, step: str, expected: list[str]) -> int:
+    text = pathlib.Path(ledger).read_text(encoding="utf-8")
+    rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+    starts = [r["attempt_id"] for r in rows if r.get("kind") == "start"]
+    outcomes = [r for r in rows if r.get("kind") == "outcome"]
+    ids = [r["attempt_id"] for r in outcomes]
+    problems = []
+    if len(starts) != len(set(starts)) or len(ids) != len(set(ids)):
+        problems.append("an attempt_id is not unique")
+    if any(r["launched"] and r["attempt_id"] not in starts for r in outcomes):
+        problems.append("a launched outcome has no start record")
+    if any("/" in json.dumps(r) for r in outcomes):
+        problems.append("an outcome record has a path")
+    mine = [r for r in outcomes if r["step"] == step]
+    if not mine:
+        problems.append("no outcome record for " + step)
+    else:
+        last = mine[-1]
+        for pair in expected:
+            key, value = pair.split("=", 1)
+            if key not in last and json.loads(value) is not None or last.get(key) != json.loads(value):
+                problems.append(f"{key}: expected {value}, got {json.dumps(last.get(key))}")
+        # the launch and gate lines of a launched attempt have the same identity
+        if last["launched"]:
+            linked = [r for r in rows if r.get("attempt_id") == last["attempt_id"] and not r.get("kind")]
+            if last["disposition"] != "limit" and len(linked) != 1:
+                problems.append("the launch line does not have the attempt_id")
+            gates = [r for r in rows if r.get("kind") == "gate" and r.get("attempt_id") == last["attempt_id"]]
+            if (last["gate"] != "none") != (len(gates) == 1):
+                problems.append("the gate line does not match the outcome")
+    for p in problems:
+        print("outcome check:", p)
+    return 1 if problems else 0
+
+
+if len(sys.argv) > 1 and sys.argv[1] == "--check-outcome":
+    sys.exit(check_outcome(sys.argv[2], sys.argv[3], sys.argv[4:]))
 
 
 def run(*args):
@@ -78,5 +122,50 @@ with tempfile.TemporaryDirectory() as d:
     check(r.returncode == 0 and json.loads(r.stdout)["rows"], "--work discovery failed")
     r = run("--work", str(d / "nope"))
     check(r.returncode == 2, "missing work dir must exit 2")
+
+
+def record(ledger, *args):
+    r = subprocess.run([sys.executable, "-I", str(USAGE), "--ledger", str(ledger), *args],
+                       capture_output=True, text=True)
+    check(r.returncode == 0, "usage.py failed: " + r.stderr)
+    return r.stdout.strip()
+
+
+# a legacy report must not change when the same ledger also has start and outcome records
+with tempfile.TemporaryDirectory() as d:
+    led = pathlib.Path(d) / "ledger.jsonl"
+    legacy = [
+        json.dumps({"step": "00-old", "agent": "claude", "seconds": 7, "cost_usd": 0.1}),
+        run_line("01-a", "claude", 1), gate_line("01-a", "claude", 1, "pass"),
+        run_line("02-b", "codex", 1, model="m2"), gate_line("02-b", "codex", 1, "fail"),
+    ]
+    led.write_text("\n".join(legacy) + "\n")
+    before = [run("--ledger", str(led), "--format", f).stdout for f in ("json", "md", "tsv")]
+
+    common = ("--step", "01-a", "--route", "claude", "--attempt", "1")
+    first = record(led, "--record", "start", *common)
+    record(led, "--record", "outcome", *common, "--attempt-id", first, "--stage", "scope",
+           "--disposition", "failed", "--gate", "pass", "--gate-exit", "0", "--gate-timeout", "false",
+           "--worker-exit", "0", "--worker-timeout", "false", "--elapsed", "3")
+    second = record(led, "--record", "start", *common)  # the same attempt number after a reset
+    check(first and second and first != second, "attempt identity is not unique")
+    record(led, "--record", "outcome", "--step", "03-op", "--route", "operator", "--attempt", "1",
+           "--launched", "false", "--stage", "operator", "--disposition", "wait")
+    after = [run("--ledger", str(led), "--format", f).stdout for f in ("json", "md", "tsv")]
+    check(before == after, "start and outcome records changed a legacy report")
+
+    rows = [json.loads(x) for x in led.read_text().splitlines()]
+    wait = rows[-1]
+    check(wait["launched"] is False and wait["worker_exit"] is None and wait["worker_timeout"] is None
+          and wait["gate_exit"] is None and wait["gate_timeout"] is None and wait["elapsed_seconds"] is None,
+          f"unknown facts must stay null: {wait}")
+    check(not any(r.get("kind") == "outcome" and r["attempt_id"] == second for r in rows),
+          "an interrupted attempt must have no outcome")
+
+    # an interrupted writer left a partial line: the next record starts on a new line
+    with led.open("a") as f:
+        f.write('{"partial":')
+    record(led, "--record", "start", *common)
+    check(json.loads(led.read_text().splitlines()[-1])["kind"] == "start", "record joined to a partial line")
 
 print("PASS")

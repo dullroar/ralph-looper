@@ -3,12 +3,27 @@
 
 Usage: usage.py --agent claude|codex|copilot|other --out FILE --ledger FILE --rc N --seconds N
                 [--step ID] [--tier T] [--model M] [--effort E] [--head-before SHA] [--cwd DIR]
-                [--route R] [--attempt N]
-       usage.py --record-gate pass|fail --ledger FILE --step ID [--route R] [--attempt N]
+                [--route R] [--attempt N] [--attempt-id ID]
+       usage.py --record-gate pass|fail --ledger FILE --step ID [--route R] [--attempt N] [--attempt-id ID]
+       usage.py --record start|outcome --ledger FILE --step ID [--route R] [--attempt N] [--attempt-id ID]
+                [--launched true|false] [--stage S] [--disposition D] [--worker-exit N] [--worker-timeout true|false]
+                [--gate pass|fail|none] [--gate-exit N] [--gate-timeout true|false] [--changed-keys K,K]
+                [--merged-head SHA] [--elapsed N]
 
 Each run line has `route`, `attempt` and `gate` (`none` until the gate runs). The mode
 --record-gate appends a short line {kind: gate, step, route, attempt, gate} after the gate ran.
 Old ledger lines without these fields stay valid.
+
+Attempt records (a launch line has no `kind`; these lines have one):
+- {kind: start} is written before the driver starts a worker. {kind: outcome} is the terminal record.
+- `attempt_id` is unique for each launch. It connects the start, launch, gate and outcome lines. The attempt
+  number can repeat (reset, reopened step). A start without an outcome means the result is unknown.
+- `stage` is where the driver saw the attempt end: executor, contract, gate, scope, secret-guard, merge,
+  operator, route or setup. `disposition` is merged, failed, limit, wait, unavailable or unconfirmed.
+- `launched` is false for an operator check, an unavailable route and a setup error: no worker started.
+- `worker_exit` is the exit code of the model or script command. `gate_exit` is the exit code of the gate.
+  A fact that the driver did not see is null. The records have no logs, prompts, file contents or paths.
+The mode --record prints the attempt identity. It makes one if --attempt-id is empty.
 
 Prints the usage block (never the prompt) to stdout. The last line is `outcome: recorded|limit`.
 Cost: claude gives USD. copilot gives AI credits (USD is an estimate). codex gives tokens only.
@@ -24,6 +39,29 @@ import pathlib
 import re
 import subprocess
 import time
+import uuid
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def append_line(ledger: str, rec: dict) -> None:
+    """Append one record. Start a new line first if an interrupted writer left a partial line."""
+    prefix = ""
+    try:
+        with open(ledger, "rb") as f:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                prefix = "\n"
+    except OSError:  # no file yet, or an empty file
+        pass
+    with open(ledger, "a", encoding="utf-8") as f:
+        f.write(prefix + json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def flag(v: str) -> bool | None:
+    return None if not v else v == "true"
 
 
 def git(cwd: str, *a: str) -> str:
@@ -49,22 +87,53 @@ def main() -> int:
     ap.add_argument("--route", default="")
     ap.add_argument("--attempt", type=int, default=0)
     ap.add_argument("--record-gate", choices=("pass", "fail"), default="")
+    ap.add_argument("--attempt-id", default="")
+    ap.add_argument("--record", choices=("start", "outcome"), default="")
+    ap.add_argument("--launched", choices=("true", "false"), default="true")
+    ap.add_argument("--stage", default="")
+    ap.add_argument("--disposition", default="")
+    ap.add_argument("--worker-exit", type=int, default=None)
+    ap.add_argument("--worker-timeout", choices=("true", "false"), default="")
+    ap.add_argument("--gate", choices=("pass", "fail", "none"), default="none")
+    ap.add_argument("--gate-exit", type=int, default=None)
+    ap.add_argument("--gate-timeout", choices=("true", "false"), default="")
+    ap.add_argument("--changed-keys", default="")
+    ap.add_argument("--merged-head", default="")
+    ap.add_argument("--elapsed", type=int, default=None)
     a = ap.parse_args()
+    if a.record:
+        attempt_id = a.attempt_id or uuid.uuid4().hex
+        line = {"ts": now(), "kind": a.record, "attempt_id": attempt_id, "step": a.step, "route": a.route,
+                "attempt": a.attempt, "launched": a.launched == "true"}
+        if a.record == "outcome":
+            line.update(stage=a.stage, disposition=a.disposition, worker_exit=a.worker_exit,
+                        worker_timeout=flag(a.worker_timeout), gate=a.gate, gate_exit=a.gate_exit,
+                        gate_timeout=flag(a.gate_timeout), elapsed_seconds=a.elapsed)
+            if a.changed_keys:
+                line["changed_keys"] = [k for k in a.changed_keys.split(",") if k]
+            if a.merged_head:
+                line["merged_head"] = a.merged_head[:12]
+        append_line(a.ledger, line)
+        print(attempt_id)
+        return 0
     if a.record_gate:
-        line = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kind": "gate", "step": a.step,
-                "route": a.route, "attempt": a.attempt, "gate": a.record_gate}
-        with open(a.ledger, "a", encoding="utf-8") as f:
-            f.write(json.dumps(line) + "\n")
+        line = {"ts": now(), "kind": "gate", "step": a.step, "route": a.route, "attempt": a.attempt,
+                "gate": a.record_gate}
+        if a.attempt_id:
+            line["attempt_id"] = a.attempt_id
+        append_line(a.ledger, line)
         return 0
     if not a.agent or not a.out:
-        ap.error("--agent and --out are required unless --record-gate is used")
+        ap.error("--agent and --out are required unless --record or --record-gate is used")
     agent, rc = a.agent, a.rc
 
-    rec: dict = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "step": a.step, "agent": agent,
+    rec: dict = {"ts": now(), "step": a.step, "agent": agent,
                  "route": a.route or agent, "attempt": a.attempt, "gate": "none", "exit_code": rc, "seconds": a.seconds, "tier": a.tier, "model_requested": a.model,
                  "effort_requested": a.effort, "cost_usd": None, "cost_est_usd": None, "ai_credits": None,
                  "tok_fresh_in": None, "tok_cache_read": None, "tok_cache_write": None, "tok_out": None,
                  "tok_reasoning": None, "api_calls": None}
+    if a.attempt_id:
+        rec["attempt_id"] = a.attempt_id
     reported: dict[str, int] = {}
     thread_id, result = "", ""
     errors: list[str] = []
@@ -185,8 +254,7 @@ def main() -> int:
     rec["usage_limited"] = quota_error or (rc != 0 and bool(re.search(
         r"\bhit your\b[^\n]{0,100}\blimit\b|\busage[_ ]limit[_ ]reached\b|rate limit|quota", error_text, re.I)))
 
-    with open(a.ledger, "a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    append_line(a.ledger, rec)
 
     spent = 0.0
     spent_est = 0.0
