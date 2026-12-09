@@ -19,7 +19,6 @@ Read the list. Open only the plans whose "Read me when" line matches your task.
 
 <!-- BEGIN GENERATED INDEX -->
 
-* [adopt-plan-preflight/plan.md](./adopt-plan-preflight/plan.md)
-  Read me when: you adopt the plan preflight checker in this repository.
+<!-- Nothing to list yet. -->
 
 <!-- END GENERATED INDEX -->
