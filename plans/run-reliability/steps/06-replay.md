@@ -1,6 +1,6 @@
 ---
 id: 06-replay
-status: pending
+status: done
 depends_on: [05-orchestrator-guide]
 touches:
   - tests/test_long_run.py
@@ -8,9 +8,9 @@ touches:
   - .github/workflows/context.yml
 lane: none
 gate: python3 tests/test_target_preflight.py && python3 tests/test_long_run.py && python3 tests/test_explain_batch.py && python3 tests/test_resume_amendment.py && python3 tests/test_runbook.py && python3 tests/test_report.py && python3 tests/test_fanout.py && bash tests/run.sh && command -v pwsh && bash tests/run-pwsh.sh && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T02:56:38Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Replay a long plan failure and a productive amendment offline
