@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -220,6 +221,39 @@ def delivered(repo: Path, commit: str, pin: dict) -> dict:
             "ci": probe.ci_invokes(list(workflows.values())),
             "context_check": "scripts/check_context.py" in scripts,
             "index_builder": "scripts/build_indexes.py" in scripts}
+
+
+LINT_CONFIGS = {  # file -> text that shows a linter setting (None: the file name is enough)
+    "ruff.toml": None, ".ruff.toml": None, ".flake8": None,
+    "pyproject.toml": re.compile(r"^\[tool\.(ruff|black|isort|flake8)\b", re.M),
+    "setup.cfg": re.compile(r"^\[(flake8)\]", re.M), "tox.ini": re.compile(r"^\[(flake8)\]", re.M),
+}
+LINT_COMMAND = re.compile(r"^(?:-\s*)?(?:run:\s*)?((?:uv run |python3? -m )?(?:ruff (?:check|format)|flake8|black|isort)\b[^|;&<>$`]*)$")
+
+
+def lint_facts(repo: Path, commit: str) -> dict:
+    """Linter settings and the CI lint commands at one commit. The child excludes the vendored files from them."""
+    found = files_at(repo, commit, *LINT_CONFIGS)
+    configs, tools = [], set()
+    for path, oid in sorted(found.items()):
+        pattern = LINT_CONFIGS[path]
+        if pattern is None:
+            names = {Path(path).stem.lstrip(".")}
+        else:
+            names = {m.group(1) for m in pattern.finditer(blob(repo, oid).decode("utf-8", "replace"))}
+        if names:
+            configs.append(path)
+            tools |= names
+    commands = []
+    for path, oid in sorted(files_at(repo, commit, ".github/workflows").items()):
+        if path.endswith((".yml", ".yaml")):
+            for line in blob(repo, oid).decode("utf-8", "replace").splitlines():
+                match = LINT_COMMAND.match(line.split("#")[0].strip())
+                if match and match.group(1).strip() not in commands:
+                    commands.append(match.group(1).strip())
+    # `tools` names the linters that the settings files configure. CI can hide its lint command in a
+    # wrapper script, so the child also lints the two vendored files directly.
+    return {"configs": configs, "commands": commands, "tools": sorted(tools)}
 
 
 @contextmanager

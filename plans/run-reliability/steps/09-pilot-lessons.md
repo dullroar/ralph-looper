@@ -1,15 +1,15 @@
 ---
 id: 09-pilot-lessons
-status: pending
+status: done
 depends_on: [08-pilot]
 touches:
   - plans/run-reliability/fleet
   - plans/run-reliability/records/pilot-lessons.md
 lane: none
 gate: python3 plans/run-reliability/fleet/test_rollout.py && python3 plans/run-reliability/fleet/check_rollout.py prepared-fleet && test -s plans/run-reliability/records/pilot-lessons.md
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T14:20:39Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Apply pilot lessons before the fleet waves

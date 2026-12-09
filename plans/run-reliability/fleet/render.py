@@ -13,7 +13,9 @@ Commands:
                             pilot wave that has no fanout state.
   render pilot --add NAME   Append one target to the pilot wave, even after it ran. It needs an
                             add-to-pilot owner decision. The earlier rows do not change.
-  render fleet [--size N]   Render numbered waves for each target that has no wave.
+  render fleet [--size N] [--replace]
+                            Render numbered waves for each target that has no wave. --replace first sets
+                            aside each numbered wave that has no fanout state (a recipe change).
 """
 from __future__ import annotations
 
@@ -162,9 +164,13 @@ def seed_for(cfg: lib.Config, pin: dict, row: dict) -> dict[str, bytes]:
     info = row["content"]
     plan = f"plans/{lib.CHILD}"
     indexes = ["plans/AGENTS.md"] if info["index_builder"] else []
+    lint = lib.lint_facts(cfg.repos / row["name"], row["base_sha"])
     if info["workflows"]:
         preferred = [p for p in info["workflows"] if Path(p).stem in ("context", "ci", "test", "tests")]
         workflow, route = (preferred or info["workflows"])[0], "model"
+    elif lint["configs"]:
+        # A linter setting needs an edit that only an agent step makes. The agent also adds the workflow.
+        workflow, route = ".github/workflows/plan-preflight.yml", "model"
     else:
         workflow, route = ".github/workflows/plan-preflight.yml", "script"
     extra = " && python3 scripts/check_context.py" if info["context_check"] else ""
@@ -179,8 +185,12 @@ def seed_for(cfg: lib.Config, pin: dict, row: dict) -> dict[str, bytes]:
         "AUDIT_TOUCHES": touches(f"{plan}/records/audit.json", f"{plan}/steps/01-audit.md", *indexes),
         "INSTALL_TOUCHES": touches(lib.probe.CHECKER, lib.probe.TESTS, f"{lib.probe.FIXTURES}/**",
                                    f"{plan}/steps/02-install.md", *scripts_index, *indexes),
-        "INTEGRATE_TOUCHES": touches(workflow, "docs/plan-preflight.md", *docs_index,
+        "INTEGRATE_TOUCHES": touches(workflow, "docs/plan-preflight.md", *docs_index, *lint["configs"],
                                      f"{plan}/steps/03-integrate.md", *indexes),
+        "LINT_STEP": ("- This repository has linter settings in " + ", ".join(f"`{c}`" for c in lint["configs"])
+                      + f". Add `{lib.probe.CHECKER}` and `{lib.probe.TESTS}` to the exclude list of each linter "
+                      "that reads them (for example `extend-exclude`). Never edit the two pinned files. "
+                      "The gate reads the settings files.\n") if lint["configs"] else "",
         "VERIFY_TOUCHES": touches(f"{plan}/records/verify.json", f"{plan}/steps/04-verify.md", *indexes),
         # A model step has no `agent:` line: the operator selects the agent with --agent.
         "ROUTE": f"agent: script\nrun: python3 {plan}/tools/child.py integrate\n" if route == "script" else "",
@@ -198,7 +208,7 @@ def seed_for(cfg: lib.Config, pin: dict, row: dict) -> dict[str, bytes]:
     files["reference/target.json"] = (json.dumps(
         {"pin": pin["commit"], "base_sha": row["base_sha"], "workflow": workflow,
          "workflows": info["workflows"], "context_check": info["context_check"],
-         "checker_before": info["checker"], "payload": payload}, indent=2, sort_keys=True) + "\n").encode()
+         "checker_before": info["checker"], "lint": lint, "payload": payload}, indent=2, sort_keys=True) + "\n").encode()
     return files
 
 
@@ -300,9 +310,14 @@ def render(cfg: lib.Config, kind: str, names: list[str] | None = None, size: int
         require(kind == "pilot" and not names and not replace, "--add takes one name and only the pilot kind")
         add_to_pilot(cfg, lib.load_pin(cfg), inventory, add)
         return ["pilot"]
-    if replace:
-        require(kind == "pilot", "--replace is only for the pilot wave")
+    if replace and kind == "pilot":
         set_aside(cfg, "pilot")
+    elif replace:
+        # Set aside each numbered wave that has no fanout state, then render all of them again.
+        require(not names, "--replace for fleet takes no names")
+        for wave in sorted(w for w in read_waves(cfg.bundle) if w.startswith("fleet-")):
+            if not (cfg.work / "fanout" / lib.PARENT / wave).exists():
+                set_aside(cfg, wave)
     pin = lib.load_pin(cfg)
     waves = read_waves(cfg.bundle)
     assigned = {row[0] for rows in waves.values() for row in rows}
@@ -346,7 +361,8 @@ def main(argv: list[str] | None = None) -> int:
     ren.add_argument("kind", choices=("pilot", "fleet"))
     ren.add_argument("names", nargs="*")
     ren.add_argument("--size", type=int, default=2)
-    ren.add_argument("--replace", action="store_true", help="replace a pilot wave that never ran")
+    ren.add_argument("--replace", action="store_true",
+                     help="replace the pilot wave, or each numbered wave, that never ran")
     ren.add_argument("--add", metavar="NAME", help="append one target to the pilot wave (needs an owner decision)")
     args = parser.parse_args(argv)
     try:
