@@ -1,6 +1,6 @@
 ---
 id: 05-orchestrator-guide
-status: pending
+status: done
 depends_on: [01-planner-guide, 03b-report, 04c-target-preflight]
 touches:
   - docs/orchestration.md
@@ -14,9 +14,9 @@ touches:
   - tests/test_runbook.py
 lane: none
 gate: python3 tests/test_runbook.py && python3 scripts/check_context.py && git diff --check
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T02:37:50Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Document the first failure, handoff and follow-up
@@ -37,4 +37,32 @@ The gate passes and the step records the commands, results and revision. Keep th
 
 ## Resume notes
 
-(none)
+Nothing remains in this step. Work revision: `f1a7797`.
+
+Commands and results:
+
+| Command | Result |
+| --- | --- |
+| `python3 tests/test_runbook.py` | 5 tests OK |
+| `python3 scripts/check_context.py` | all ok |
+| `git diff --check` and `git diff --cached --check` | no output |
+| `bash tests/run.sh` (extra, for the prompt change) | PASS |
+
+The PowerShell suite was not run in this step. No driver code changed. The test checks only that the PowerShell options in the command table are driver parameters. It does not execute PowerShell examples.
+
+The example commands and expected output have one source: [orchestration.md](../../../docs/orchestration.md). [test_runbook.py](../../../tests/test_runbook.py) runs them in a temporary checkout.
+
+| Guide block | Expected result (observed) |
+| --- | --- |
+| `trace` | The generator reads the CSV source. |
+| `setup` | Preview selects `01-api` and `02-web`. |
+| `launch` | Exit 10. `04-close` fails its gate, attempt 1 of 3. |
+| `evidence` to `early` | The closing gate fails on the plan head. Verdict `amended`. Early reconciliation is refused (exit 11). |
+| `resume` | Exit 11. `03b-help` merges. `04-close` gets no new worker. |
+| `reconcile`, `finish` | `04-close` passes with no worker (one launch in total). `ALL STEPS DONE`. |
+| `wait-setup` to `wait-resume` | Exit 12 after the other steps finish, then exit 0 after the operator action. |
+
+Findings for the orchestrator (outside `touches`, not changed):
+
+- `.gitignore` has `out/`. So `plans/<plan>/out/registry.json` of `docs/examples/parallel-plan` is never committed: `03-verify` merges without its output. `docs/planning.md` now says this. To repair, rename the output folder of the example, or add an ignore exception.
+- `--jobs 1` does not replace `jobs` from `loop.yaml` in `ralph-looper`. `-Jobs 1` does in `ralph-looper.ps1`. Also, only the Bash driver reads the limit variables from the environment. The guide documents both differences. `AGENTS.md` requires equal behavior.

@@ -1,0 +1,454 @@
+# Orchestrator guide: first failure, handoff and follow-up
+
+Use this guide when you run a plan: after a failure, a wait, a new finding or a change of operator. To write a plan, start with the [plan author's guide](planning.md). For executors and driver checks, see [routing.md](routing.md).
+
+## Roles
+
+| Role | Does | Does not |
+| --- | --- | --- |
+| Planner | Writes steps, traces inputs, validates the graph before launch. | Launch a plan with a known gap. |
+| Worker | Does one step. Writes Resume notes. | Change its gate or scope. Say that a step passed. |
+| Orchestrator | Reads failures, amends the plan inside the approved goal, adds repair steps, reconciles, resumes. | Change acceptance criteria, authority or budget. |
+| Operator | Does operator steps, publication, settings and credentials. Runs fan-out and the pusher. | Delegate these actions to an agent. |
+| Owner | Decides about acceptance criteria, authority and budget. | |
+
+One person can have more than one role. An agent never gets the operator or owner actions.
+
+## First look
+
+All paths below are in the work directory `$RALPH_WORK/<repo>/<plan>/` (default base: `repo-work` in your home directory).
+
+| File | Content |
+| --- | --- |
+| `driver.out` | Batches, results, diagnostics and usage blocks. Read the first failure, not only the last. |
+| `logs/gate-<step>.out` | Output of the last driver gate of the step. |
+| `logs/<step>-<time>.json`, `.json.err` | Output of the worker or script. |
+| `logs/scope-<step>.out`, `logs/secret-guard-<step>.out`, `logs/merge.err` | Scope, secret and merge failures. |
+| `worktrees/<step>/` | Saved work of an unfinished step. `worktrees/_plan/` is the plan branch. |
+| `attempts/<step>`, `base/<step>` | Attempt count, and the plan commit from which the step started. |
+| `reconcile/<step>.json`, `ledger.jsonl` | Reconciliation records and usage records. |
+
+A new gate run replaces the gate log. Copy it before you start the driver again.
+
+### Driver status and read-only inspection
+
+`--status` and `--reconcile-status` start no worker and run no gate. But they are driver commands: they can create the work directories, the plan branch and the plan worktree, and they prune lost worktrees.
+
+For an inspection that changes nothing, use these commands from the runner checkout:
+
+```bash
+python3 -I lib/pick_step.py explain "$RALPH_WORK/<repo>/<plan>/worktrees/_plan/plans/<plan>" --max 2
+python3 -I lib/resume_step.py --inspect <repo-path> <plan> "$RALPH_WORK/<repo>/<plan>" <step>
+python3 lib/report.py --ledger "$RALPH_WORK/<repo>/<plan>/ledger.jsonl"
+```
+
+`explain` shows one batch from the declared constraints. It does not know about retained worktrees unless you give them with `--active`.
+
+### Commands in both shells
+
+| Action | Bash | PowerShell 7 |
+| --- | --- | --- |
+| Start or resume | `./ralph-looper --repo R --plan P --jobs 2` | `./ralph-looper.ps1 -Repo R -Plan P -Jobs 2` |
+| Driver status | `./ralph-looper --repo R --plan P --status` | `./ralph-looper.ps1 -Repo R -Plan P -Status` |
+| Stop after this batch | `./ralph-looper --repo R --plan P --pause` | `./ralph-looper.ps1 -Repo R -Plan P -Pause` |
+| Remove the pause | `./ralph-looper --repo R --plan P --resume` | `./ralph-looper.ps1 -Repo R -Plan P -Resume` |
+| Another agent after a limit | `./ralph-looper --repo R --plan P --agent codex` | `./ralph-looper.ps1 -Repo R -Plan P -Agent codex` |
+| Look at a retained step | `./ralph-looper --repo R --plan P --reconcile-status S` | `./ralph-looper.ps1 -Repo R -Plan P -ReconcileStatus S` |
+| Reconcile | `./ralph-looper --repo R --plan P --reconcile S --plan-head SHA --reason "why"` | `./ralph-looper.ps1 -Repo R -Plan P -Reconcile S -PlanHead SHA -Reason "why"` |
+| Reconcile and check, no worker | add `--verify-only` | add `-VerifyOnly` |
+| Read a gate log | `cat "$RALPH_WORK/<repo>/P/logs/gate-S.out"` | `Get-Content "$env:RALPH_WORK/<repo>/P/logs/gate-S.out"` |
+
+The PowerShell driver runs gates with `pwsh` unless `loop.yaml` has `gate_shell: bash`.
+
+## Decision table
+
+Repeat an attempt only with a changed input, a diagnostic that the worker can act on, or evidence of a transient fault. A different model cannot fix a missing input path or an old step base.
+
+"Resume" means: run the start command again.
+
+| Case | Read | Action and command | Who | Retry when | Stop when |
+| --- | --- | --- | --- | --- | --- |
+| **Implementation failure** (`gate FAILED`) | `logs/gate-<step>.out`, Resume notes | Resume. The worker continues in the same worktree. After one failure, the driver uses `fallback` and the standard tier. | Orchestrator | The log names a defect inside `touches`. | The step is `blocked` (`max_attempts`, default 3), or the cause is outside the step. |
+| **Unchanged repeat** (same failure again) | Two gate logs, the diff of the step branch | `--pause`. Compare. Then amend the plan or add information to the step on the plan branch. | Orchestrator | An input changed. | Nothing changed. Do not buy a third equal attempt. |
+| **Gate timeout** (`gate timeout`) | Gate log, host load | Run the gate alone in the step worktree and measure it. Change `gate_timeout_minutes` in `loop.yaml` on the plan branch, or lower the load. Resume. | Orchestrator | The gate passes alone, or the cause of the load is gone. | The gate hangs alone. That is a defect: treat it as an implementation failure. |
+| **Scope rejection** (`changed files outside touches`) | `logs/scope-<step>.out` | If the file is necessary, amend `touches` on the plan branch. Reconcile with `--verify-only`. If not, remove the change in the step worktree, commit and resume. | Orchestrator | `touches` changed or the change is gone. | The file belongs to another step or to a protected expectation. |
+| **Stale retained worktree** (`AMENDED STEP`) | `--reconcile-status <step>` | Finish the dependencies. Review the plan head. Reconcile. Do not delete the worktree. `HELD STEP`: correct the dependency or status first. | Orchestrator | Reconciliation succeeded. | Reconciliation is `REFUSED`. Do what the message says. |
+| **Merge conflict** (`MERGE CONFLICT`) | `logs/merge.err` | See [merge conflict](#merge-conflict). | Orchestrator | The conflict is committed in the step worktree and `base/<step>` is updated. | Two steps own one file. Correct the plan first. |
+| **Operator wait** (exit 12, `waiting for operator`) | The step file, `logs/gate-<step>.out` | Do the action in the step file. Commit its record where the gate reads it. Resume. No attempt is counted. | Operator | The action is done. | The action needs an owner decision. |
+| **Usage limit** (exit 75, or the driver sleeps) | `driver.out` | With `--on-limit handoff`, resume with another `--agent`. With `wait` (default), the driver sleeps and continues. No attempt is counted. A step with `agent:` ignores `--agent`. | Orchestrator | Budget is available. | No approved executor has budget. Ask the owner. |
+
+Exit 11 also means a [preflight failure](#automatic-target-preflight). Exit 10 means a pause, a stop, the iteration budget or the cost cap.
+
+### Prefer a check of saved work to a new worker
+
+- After an amendment, `--reconcile ... --verify-only` runs the gate, scope, secret and merge checks on the saved work. It starts no worker. A failed check uses no attempt.
+- Reconciliation needs a clean step worktree. Commit or remove uncommitted changes first.
+- `--verify-only` needs an amendment. Without one, run the gate by hand in the step worktree. This tells you if the work passes. Only a driver run can merge it.
+
+### A blocked step
+
+The driver commits `status: blocked` on the plan branch. To open the step again, set `status: pending` in a plan commit together with your correction. Then set the number in `attempts/<step>` to `0`. Reconciliation does not reset attempts. Record why you reset them.
+
+### Merge conflict
+
+The driver aborts the merge and keeps the step worktree. In the step worktree, run `git merge plan/<plan>`, resolve the conflict and commit. Then write the output of `git rev-parse plan/<plan>` to `base/<step>`. Without this, the scope check counts the files of other steps as changes of this step. Resume.
+
+## Jobs, load, cost and timeouts
+
+- `jobs` is an upper bound. The picker starts fewer steps when dependencies, path overlap or lanes do not permit more.
+- A batch is a barrier. The next batch starts when each step of this batch finishes. An early step waits for the slowest one.
+- Gates run in parallel with each other and with workers. Measure a gate alone and under load. See [planning.md](planning.md#4-choose-the-number-of-jobs).
+
+| Setting in `loop.yaml` | Default | Meaning |
+| --- | --- | --- |
+| `jobs` | 1 | Most steps in one batch. In `ralph-looper`, `--jobs 1` does not replace this value. `-Jobs 1` in PowerShell does. |
+| `max_attempts` | 3 | Failed attempts before `blocked`. |
+| `step_timeout_minutes` | 45 | Time for one worker or `run` command. |
+| `gate_timeout_minutes` | 15 | Time for one driver gate, and for the target preflight. |
+| `max_usd` | 0 (no cap) | Cap on the recorded cost of all runs in the ledger. The driver checks it between batches, so one batch can pass it. |
+| `max_step_usd` | 6 | Budget flag for one Claude worker. |
+
+The Bash driver also reads `MAX_ATTEMPTS`, `STEP_TIMEOUT_MIN`, `GATE_TIMEOUT_MIN` and `MAX_USD` from the environment. The PowerShell driver reads `loop.yaml` only.
+
+## Automatic target preflight
+
+Before it starts a worker, each driver runs `scripts/plan_preflight.py plans/<plan>` of the target repository. It uses the committed copy on the plan branch, not a worker copy or an uncommitted edit. It checks at each launch, and again in a run when `scripts/` or `plans/<plan>/` changed, for example after an amendment or a new step.
+
+- Pass (notes included): `preflight: passed at plan commit <sha>`.
+- Conflict or checker error: the original diagnostic, then `PREFLIGHT FAILED: no worker started`, exit 11. No attempt is counted. Correct the plan or the checker on the plan branch, then resume.
+- No checker (legacy checkout): `preflight: NOTICE: ... The plan is NOT CHECKED. Dispatch continues for compatibility.` Do not record this as a pass.
+
+For a missing or out-of-date checker, use the [fleet rollout](../plans/run-reliability/rollout.md). It gives the pinned source. `--reconcile --verify-only` starts no worker and does not run the checker.
+
+## Before launch: the planner finds a missing source
+
+A draft step adds the route `api.orders`. Its `touches` has only the generated fragment. The planner traces the generator before the launch. Run the commands of this guide from the root of a checkout of this repository, in one shell.
+
+<!-- run: trace -->
+```bash
+grep -n '"src"' docs/examples/parallel-plan/tools/registry.py
+```
+
+<!-- expect: trace -->
+```text
+with open(PLAN / "src" / f"{name}.csv"
+```
+
+The fragment is derived from a CSV source. A worker with the draft scope can only edit the output, and the gate then finds it stale. Correct the step before launch:
+
+```yaml
+touches:
+  - plans/parallel-plan/src/api.csv
+  - plans/parallel-plan/fragments/api.json
+```
+
+## After launch: the orchestrator finds a defect
+
+The example uses [the parallel plan](examples/parallel-plan/plan.md) and adds a closing step. The owner requires the route `web.help` in the final registry. No step supplies it. All steps are `script` steps, so the example needs no model. `../parallel-demo` and its runtime directory must not exist.
+
+<!-- run: env -->
+```bash
+export RALPH_WORK="${RALPH_WORK:-$HOME/repo-work}"
+demo=../parallel-demo
+work="$RALPH_WORK/parallel-demo/parallel-plan"
+plan_wt="$work/worktrees/_plan"
+```
+
+### 1. Set up and preview
+
+<!-- run: setup -->
+```bash
+git clone -q . "$demo"
+git -C "$demo" mv docs/examples/parallel-plan plans/parallel-plan
+cat > "$demo/plans/parallel-plan/steps/04-close.md" <<'EOF'
+---
+id: 04-close
+status: pending
+depends_on: [03-verify]
+touches:
+  - plans/parallel-plan/close.txt
+lane: none
+agent: script
+run: true
+gate: python3 -I plans/parallel-plan/tools/registry.py build && grep -c web.help plans/parallel-plan/out/registry.json
+claimed_by: ""
+claimed_at: ""
+evidence: ""
+---
+
+# Closing check
+
+A registry built from the merged fragments has the route `web.help`. Git ignores `out/` in this repository, so the gate builds the registry.
+EOF
+git -C "$demo" add plans
+git -C "$demo" commit -q -m "scratch: install the example plan"
+python3 -I lib/pick_step.py explain "$demo/plans/parallel-plan" --max 2
+```
+
+<!-- expect: setup -->
+```text
+"selected": [
+"01-api",
+"02-web"
+```
+
+### 2. Launch
+
+The iteration budget of 3 stops the run after the first try of the closing step. This prevents an unchanged repeat.
+
+<!-- run: launch exit=10 -->
+```bash
+./ralph-looper --repo "$demo" --plan parallel-plan --jobs 2 --max-iterations 3
+```
+
+<!-- expect: launch -->
+```text
+batch 1: 01-api 02-web
+batch 2: 03-verify
+batch 3: 04-close
+result: 04-close gate FAILED (gate exit 1, worker exit 0, attempt 1/3
+iteration budget reached
+```
+
+### 3. Save the evidence
+
+Copy the gate log. Reproduce the failure on the plan head and record that commit.
+
+<!-- run: evidence exit=1 -->
+```bash
+mkdir -p "$work/evidence"
+cp "$work/logs/gate-04-close.out" "$work/evidence/gate-04-close.first.out"
+git -C "$plan_wt" rev-parse HEAD
+cd "$plan_wt"
+python3 -I plans/parallel-plan/tools/registry.py build && grep -c web.help plans/parallel-plan/out/registry.json
+```
+
+<!-- expect: evidence -->
+```text
+0
+```
+
+The build succeeds, but the route is not there (count `0`). The defect is in the source of the producer `web`. The closing step cannot fix it: its `touches` does not have the source. The owner of the repair is the orchestrator of this plan. The acceptance criterion does not change.
+
+### 4. Append a narrow repair
+
+Add one step. Make it a dependency of the closing step. Commit on the plan branch while no driver runs. Put the reason in the commit message.
+
+<!-- run: amend -->
+```bash
+cat > "$plan_wt/plans/parallel-plan/steps/03b-help.md" <<'EOF'
+---
+id: 03b-help
+status: pending
+depends_on: [03-verify]
+touches:
+  - plans/parallel-plan/src/web.csv
+  - plans/parallel-plan/fragments/web.json
+lane: none
+agent: script
+run: echo web.help,/help >> plans/parallel-plan/src/web.csv && python3 -I plans/parallel-plan/tools/registry.py fragment web
+gate: python3 -I plans/parallel-plan/tools/registry.py check-fragment web && grep -c web.help plans/parallel-plan/fragments/web.json
+claimed_by: ""
+claimed_at: ""
+evidence: ""
+---
+
+# Add the missing route
+
+Finding: the closing gate printed `0` for `web.help`. Add the route to the source of `web`.
+EOF
+sed -i 's/^depends_on: \[03-verify\]$/depends_on: [03-verify, 03b-help]/' "$plan_wt/plans/parallel-plan/steps/04-close.md"
+git -C "$plan_wt" add plans/parallel-plan/steps
+git -C "$plan_wt" commit -q -m "plan(parallel-plan): add 03b-help before 04-close" -m "Reason: the closing gate found no web.help route. The closing gate does not change."
+git -C "$plan_wt" log -1 --format='amendment commit: %H'
+```
+
+<!-- expect: amend -->
+```text
+amendment commit:
+```
+
+### 5. Validate the graph and look at the stale step
+
+<!-- run: validate -->
+```bash
+python3 scripts/check_plan.py "$plan_wt"
+python3 -I lib/pick_step.py explain "$plan_wt/plans/parallel-plan" --max 2
+./ralph-looper --repo "$demo" --plan parallel-plan --reconcile-status 04-close
+```
+
+<!-- expect: validate -->
+```text
+04-close=waiting
+"selected": [
+"03b-help"
+verdict: amended the plan changed depends_on after the step started; dependency not done: 03b-help
+attempts: 1
+```
+
+Reconciliation is too early until the repair is done. The refusal changes nothing:
+
+<!-- run: early exit=11 -->
+```bash
+./ralph-looper --repo "$demo" --plan parallel-plan --reconcile 04-close --plan-head "$(git -C "$plan_wt" rev-parse HEAD)" --reason "too early"
+```
+
+<!-- expect: early -->
+```text
+reconcile: REFUSED: dependency not done: 03b-help
+```
+
+### 6. Resume
+
+The driver runs the repair. It does not start the stale step.
+
+<!-- run: resume exit=11 -->
+```bash
+./ralph-looper --repo "$demo" --plan parallel-plan --jobs 2
+```
+
+<!-- expect: resume -->
+```text
+AMENDED STEP 04-close
+batch 1: 03b-help
+result: 03b-help done
+WAITING FOR AMENDMENT RECONCILIATION: 04-close
+```
+
+### 7. Reconcile and run the closing gate again
+
+Review the plan head first. Then give that exact commit to the driver.
+
+<!-- run: reconcile -->
+```bash
+head="$(git -C "$demo" rev-parse plan/parallel-plan)"
+git -C "$demo" log --oneline -4 "$head"
+./ralph-looper --repo "$demo" --plan parallel-plan --reconcile 04-close --plan-head "$head" --reason "03b-help adds web.help; check the closing gate again" --verify-only
+```
+
+<!-- expect: reconcile -->
+```text
+reconcile: reconciled 04-close
+verifying step 04-close (reconciled work, no worker)
+result: 04-close done (gate passed, merged into plan/parallel-plan)
+```
+
+<!-- run: finish -->
+```bash
+./ralph-looper --repo "$demo" --plan parallel-plan --jobs 2
+```
+
+<!-- expect: finish -->
+```text
+ALL STEPS DONE
+```
+
+Delete `../parallel-demo` and `$RALPH_WORK/parallel-demo` when you finish.
+
+## Unattended: one step waits, other work continues
+
+An operator step does not stop disjoint work. `../wait-demo` and its runtime directory must not exist.
+
+<!-- run: wait-setup -->
+```bash
+git clone -q . ../wait-demo
+git -C ../wait-demo mv docs/examples/parallel-plan plans/parallel-plan
+cat > ../wait-demo/plans/parallel-plan/steps/00a-approve.md <<'EOF'
+---
+id: 00a-approve
+status: pending
+depends_on: []
+touches:
+  - plans/parallel-plan/approved.txt
+lane: none
+agent: operator
+gate: test -f plans/parallel-plan/approved.txt
+claimed_by: ""
+claimed_at: ""
+evidence: ""
+---
+
+# Approve
+
+The operator commits `approved.txt` on the plan branch.
+EOF
+git -C ../wait-demo add plans
+git -C ../wait-demo commit -q -m "scratch: install the example plan"
+```
+
+<!-- run: wait-launch exit=12 -->
+```bash
+./ralph-looper --repo ../wait-demo --plan parallel-plan --jobs 2 --on-limit handoff
+```
+
+<!-- expect: wait-launch -->
+```text
+batch 1: 00a-approve 01-api
+waiting for operator: 00a-approve
+batch 2: 02-web
+batch 3: 03-verify
+WAITING FOR OPERATOR: 00a-approve
+```
+
+The operator does the action and resumes:
+
+<!-- run: wait-resume -->
+```bash
+wait_wt="$RALPH_WORK/wait-demo/parallel-plan/worktrees/_plan"
+echo approved > "$wait_wt/plans/parallel-plan/approved.txt"
+git -C "$wait_wt" add plans/parallel-plan/approved.txt
+git -C "$wait_wt" commit -q -m "operator: approve"
+./ralph-looper --repo ../wait-demo --plan parallel-plan --jobs 2
+```
+
+<!-- expect: wait-resume -->
+```text
+result: 00a-approve done (operator gate passed
+ALL STEPS DONE
+```
+
+## Fresh-context handoff
+
+A new orchestrator has no chat history. It reads, in this order: `AGENTS.md`, `goal.md`, `plan.md`, the step files on the plan branch, `driver.out`, the gate log and `--reconcile-status` of each retained step. Record a handoff note in the plan folder or the step file when a decision is open:
+
+```text
+Plan head: <full SHA>
+Failing command: python3 -I plans/<plan>/tools/<check> (exit 1)
+First failing phase: gate of <step>
+Saved work: branch step/<plan>/<step> at <SHA>; evidence copy: <file name in the work directory>
+Amendments: <full SHA>, reason: <one line>
+Next verification: reconcile <step> with --verify-only after <dependency> is done
+Open decision: <none, or the owner question>
+```
+
+Write file names relative to the work directory. Do not write personal paths.
+
+## Owner-only decision: a changed acceptance criterion
+
+Suppose that nobody can supply `web.help` and a worker proposes to remove it from the closing gate. This changes what "done" means. The orchestrator does not do it. The orchestrator asks the owner, keeps the step stopped and continues independent steps.
+
+```text
+Question: may 04-close stop requiring web.help?
+Evidence: gate log, plan head <SHA>
+Effect: users have no help route in this release
+Options: (a) keep the criterion and add the repair, (b) change the criterion
+Decision: <owner answer, date>
+Amendment commit: <full SHA>, reason: <one line>
+```
+
+After approval, amend the plan, record the reason and the exact commit, and reconcile. Report a replaced or skipped gate with its disposition.
+
+## Fan-out children have more rules
+
+A child plan of a [fan-out](fanout.md) is audited by its parent. The rules for one repository are not sufficient.
+
+| Change | Rule |
+| --- | --- |
+| Seed or plan change during a run | Commit it on `plan/<child_plan>`, files under `plans/<child_plan>/` only. Record it with `fanout.py amend` before `--reconcile`. Reconciliation refuses an unrecorded change. |
+| New child steps | `fanout.py verify` requires the same step files as the seed. Do not append a step. Use a separately verified follow-up plan. |
+| Fix after the run is done | `fanout.py followup`: one commit at a time, no change under `plans/<child_plan>/`. |
+| Publication | The operator publishes through the review process of the repository, then runs `fanout.py published`. A squash merge needs other proof, as in the [rollout](../plans/run-reliability/rollout.md#publish-and-verify). |
+
+## Actions for the operator only
+
+Push, publication, pull request merges, settings, credentials, `fanout.py provision` and `run`, and `ralph-pusher` stay with the operator. An amendment cannot move one of these to an agent.

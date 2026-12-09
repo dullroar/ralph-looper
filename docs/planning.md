@@ -1,6 +1,6 @@
 # Plan author's guide
 
-Use this guide before you launch a plan, and after you change its step graph. You need Git, Python 3 and this runner. For executors and driver checks, see [routing.md](routing.md).
+Use this guide before you launch a plan, and after you change its step graph. You need Git, Python 3 and this runner. For executors and driver checks, see [routing.md](routing.md). After the launch, use the [orchestrator guide](orchestration.md). It also shows a [missing generator source](orchestration.md#before-launch-the-planner-finds-a-missing-source) that a planner can find.
 
 ## 1. Fill the worksheet
 
@@ -71,6 +71,8 @@ ralph-looper: ALL STEPS DONE
 
 The driver exits with code 0. The verifier becomes ready only after both producers are `done`.
 
+Note: the `.gitignore` of this repository ignores `out/`. So the driver does not commit the combined registry here. The gate checks it in the step worktree only. In your own plan, make sure that Git does not ignore a file that a step must deliver.
+
 ### Make the verifier fail
 
 The main branch of the scratch checkout has no fragments, because the driver merged them into `plan/parallel-plan`. In `../parallel-demo`:
@@ -137,6 +139,8 @@ python3 scripts/plan_preflight.py plans/<plan>
 python3 scripts/plan_preflight.py plans/<plan> --notes
 python3 scripts/plan_preflight.py --all
 ```
+
+Both drivers also run the committed checker automatically before they start a worker. See [automatic target preflight](orchestration.md#automatic-target-preflight). Run it yourself too: you find a conflict before the launch.
 
 It examines all steps that are not `done`, including steps that are not ready yet. For the unsafe example it prints:
 

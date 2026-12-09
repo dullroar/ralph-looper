@@ -144,7 +144,8 @@ python3 lib/fanout.py amend --plan-dir DIR --wave NAME --repo REPO --commit SHA 
 - Amendments must form a line: each one descends from the seed or from the previous amendment, and all are on the plan branch.
 - The command takes the wave lock. Run it when no `run` of that wave is active.
 - Review each amendment like code. The reason is the audit trail in every `verify` report.
-- An amendment does not reach a step worktree that exists already. If the amended step was blocked, rebase its worktree onto the plan branch, write the new plan commit to `$RALPH_WORK/<repo>/<child_plan>/base/<step>`, and set `attempts/<step>` to `0`. Otherwise the driver resumes the old worktree, and the agent does not see the change.
+- An amendment does not reach a step worktree that exists already. The driver does not start such a step (`AMENDED STEP`). Record the amendment first. Then use the driver option `--reconcile` (see the [orchestrator guide](orchestration.md)). If the step was blocked, the amendment must also set `status: pending`, and you set `attempts/<step>` to `0`.
+- `amend` does not let you add a step: `verify` requires the same step files as the seed. For new work, use a separately verified follow-up plan.
 
 ## Operator follow-ups
 

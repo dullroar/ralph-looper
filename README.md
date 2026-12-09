@@ -9,6 +9,11 @@ Runs the steps of a plan with a coding agent. It stops and restarts safely, and 
 - **Usage report.** After each step, `driver.out` has a usage block: model (requested and reported), effort, time, tokens, cost. It never has the prompt. The same data goes to `ledger.jsonl`.
 - **Nothing extra in your repository.** Logs, ledger, locks and worktrees are in `~/repo-work/<repo>/<plan>/` (`%USERPROFILE%\repo-work\...` on Windows). Set `RALPH_WORK` to change the base directory.
 
+## Planners and orchestrators start here
+
+- **Before launch:** the [plan author's guide](docs/planning.md). Trace inputs, set `touches`, run the preflight, preview the batch.
+- **After launch:** the [orchestrator guide](docs/orchestration.md). First failure, retry or amendment, handoff, follow-up and owner decisions.
+
 ## Use
 
 ```bash
@@ -21,7 +26,9 @@ A plan follows [repo-template](https://github.com/dullroar/repo-template): `plan
 
 Optional `plans/<plan>/loop.yaml` (flat `key: value` lines): `jobs`, `max_attempts`, `step_timeout_minutes`, `gate_timeout_minutes`, `max_usd`, `max_step_usd`, and `<agent>_model_<standard|light>`, `<agent>_effort_<standard|light>`. A step can set `tier: light` in its front matter.
 
-Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked, 12 waiting for an operator step, 75 usage limit (with `--on-limit handoff`; run again with another agent).
+Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked (also an amended or held step, or a failed preflight), 12 waiting for an operator step, 75 usage limit (with `--on-limit handoff`; run again with another agent).
+
+Before it starts a worker, the driver runs the committed `scripts/plan_preflight.py` of the target repository, if there is one. See [automatic target preflight](docs/orchestration.md#automatic-target-preflight).
 
 ## Step routing
 
@@ -65,7 +72,7 @@ Exceptions are rare. An exception needs the owner's review. Do not add one to ma
 
 `ralph-looper.ps1` and `ralph-pusher.ps1` have the same behavior and the same work directory layout (`%USERPROFILE%\repo-work`). Parameters are PowerShell style: `-Repo`, `-Plan`, `-Agent`, `-Jobs`, `-Status`, `-Pause`, `-Resume`.
 Step gates run with PowerShell by default. For bash gates, set `gate_shell: bash` in `loop.yaml`.
-**The PowerShell scripts are not tested yet.** `tests/run-pwsh.sh` runs only when `pwsh` is installed, and it has not run. The test below covers only the bash scripts. Report problems.
+`tests/run-pwsh.sh` tests the PowerShell driver. It runs only where `pwsh` is installed: without `pwsh` it exits 0 and tests nothing. Windows itself is not covered by this statement. Report problems.
 
 ## Off-machine backup
 
@@ -82,11 +89,9 @@ It pushes only `plan/<plan>` and `step/<plan>/*`. It never forces a push and nev
 
 ```bash
 bash tests/run.sh
+bash tests/run-pwsh.sh          # needs pwsh
+python3 tests/test_runbook.py   # runs the examples of the orchestrator guide
 ```
-
-## Not built yet
-
-A run of the PowerShell test. `tests/run-pwsh.sh` exists, but it runs only where `pwsh` is installed. It has not run yet.
 
 ## License
 
