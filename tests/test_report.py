@@ -131,7 +131,16 @@ def record(ledger, *args):
     return r.stdout.strip()
 
 
-# a legacy report must not change when the same ledger also has start and outcome records
+def legacy_view(ledger):
+    """The run fields and the run table. Attempt records must not change them."""
+    keys = ("route", "model", "steps", "attempts", "first_attempts_with_gate", "first_pass_rate",
+            "seconds_total", "seconds_median", "tokens_in", "tokens_out", "usd")
+    data = json.loads(run("--ledger", str(ledger), "--format", "json").stdout)
+    view = [[{k: r[k] for k in keys} for r in data["rows"] if r["attempts"]]]
+    return view + [run("--ledger", str(ledger), "--format", f).stdout.split("\n\n")[0].strip() for f in ("md", "tsv")]
+
+
+# the legacy fields must not change when the same ledger also has start and outcome records
 with tempfile.TemporaryDirectory() as d:
     led = pathlib.Path(d) / "ledger.jsonl"
     legacy = [
@@ -140,7 +149,7 @@ with tempfile.TemporaryDirectory() as d:
         run_line("02-b", "codex", 1, model="m2"), gate_line("02-b", "codex", 1, "fail"),
     ]
     led.write_text("\n".join(legacy) + "\n")
-    before = [run("--ledger", str(led), "--format", f).stdout for f in ("json", "md", "tsv")]
+    before = legacy_view(led)
 
     common = ("--step", "01-a", "--route", "claude", "--attempt", "1")
     first = record(led, "--record", "start", *common)
@@ -151,7 +160,7 @@ with tempfile.TemporaryDirectory() as d:
     check(first and second and first != second, "attempt identity is not unique")
     record(led, "--record", "outcome", "--step", "03-op", "--route", "operator", "--attempt", "1",
            "--launched", "false", "--stage", "operator", "--disposition", "wait")
-    after = [run("--ledger", str(led), "--format", f).stdout for f in ("json", "md", "tsv")]
+    after = legacy_view(led)
     check(before == after, "start and outcome records changed a legacy report")
 
     rows = [json.loads(x) for x in led.read_text().splitlines()]
@@ -167,5 +176,161 @@ with tempfile.TemporaryDirectory() as d:
         f.write('{"partial":')
     record(led, "--record", "start", *common)
     check(json.loads(led.read_text().splitlines()[-1])["kind"] == "start", "record joined to a partial line")
+
+
+# ---- attempt evidence: first gate passes, merges and unknown outcomes ----
+def rec(kind, aid, step, route, attempt=1, launched=True, **extra):
+    return json.dumps({"kind": kind, "attempt_id": aid, "step": step, "route": route, "attempt": attempt,
+                       "launched": launched, **extra})
+
+
+def launch(aid, step, route, disposition, gate="pass", attempt=1, model="m1", stage="merge"):
+    """All lines of one launch, as the driver writes them. disposition None: interrupted after the start."""
+    lines = [rec("start", aid, step, route, attempt)]
+    if disposition is None:
+        return lines
+    lines.append(run_line(step, route, attempt, model=model, attempt_id=aid))
+    lines.append(json.dumps({"kind": "gate", "attempt_id": aid, "step": step, "route": route, "attempt": attempt,
+                             "gate": gate}))
+    lines.append(rec("outcome", aid, step, route, attempt, stage=stage, disposition=disposition, gate=gate))
+    return lines
+
+
+def no_launch(aid, step, route, stage, disposition):
+    return rec("outcome", aid, step, route, launched=False, stage=stage, disposition=disposition, gate="none")
+
+
+def report(*ledgers, by=""):
+    args = [x for led in ledgers for x in ("--ledger", str(led))] + (["--by", by] if by else [])
+    r = run(*args, "--format", "json")
+    check(r.returncode == 0, "report failed: " + r.stderr)
+    data = json.loads(r.stdout)
+    return {(x["route"], x["model"]): x for x in data["rows"]}, data["totals"]
+
+
+def expect(got, what, **want):
+    wrong = {k: (got.get(k), v) for k, v in want.items() if got.get(k) != v}
+    check(not wrong, f"{what}: (got, expected) {wrong}")
+
+
+def tables(form, *ledgers):
+    r = run(*[x for led in ledgers for x in ("--ledger", str(led))], "--format", form)
+    check(r.returncode == 0, "report failed: " + r.stderr)
+    out = []
+    for block in r.stdout.strip().split("\n\n"):
+        lines = block.splitlines()
+        if form == "md":
+            lines = [x.strip("| ").replace(" | ", "\t") for x in lines if not x.startswith("| ---")]
+        out.append([x.split("\t") for x in lines])
+    return out
+
+
+with tempfile.TemporaryDirectory() as d:
+    d = pathlib.Path(d)
+    one, two = d / "plan-a" / "ledger.jsonl", d / "plan-b" / "ledger.jsonl"
+    one.parent.mkdir()
+    two.parent.mkdir()
+    one.write_text("\n".join([
+        run_line("00-old", "claude", 1), gate_line("00-old", "claude", 1, "pass"),
+        # a gate pass, then a scope rejection. After a reset, attempt number 1 repeats and merges.
+        *launch("r1", "01-a", "claude", "failed", stage="scope"),
+        *launch("r2", "01-a", "claude", "merged"),
+        # an interrupted launch, then a merge
+        *launch("i1", "02-b", "claude", None),
+        *launch("i2", "02-b", "claude", "merged"),
+        # a fallback to another route
+        *launch("f1", "03-c", "local", "failed", gate="fail", model="m-l", stage="gate"),
+        *launch("f2", "03-c", "codex", "merged", attempt=2, model="m2"),
+        # an operator step that waits two times, then passes
+        no_launch("o1", "04-op", "operator", "operator", "wait"),
+        no_launch("o2", "04-op", "operator", "operator", "wait"),
+        no_launch("o3", "04-op", "operator", "merge", "merged"),
+        no_launch("n1", "05-d", "local", "route", "unavailable"),
+        no_launch("s1", "05-d", "claude", "setup", "failed"),
+        *launch("u1", "05-d", "claude", "unconfirmed"),
+    ]) + "\n")
+    two.write_text("\n".join(launch("p1", "01-a", "claude", "merged")) + "\n")  # the same step ID
+
+    rows, totals = report(one, two)
+    expect(rows[("claude", "m1")], "claude", steps=5, attempts=6, launches=6, tracked_launches=5,
+           legacy_launches=1, incomplete_outcomes=0, unconfirmed_outcomes=1, unknown_outcomes=2,
+           first_launches=4, first_gate_observed=4, first_gate_passes=4, first_gate_pass_rate=1.0,
+           first_merge_known=2, first_merges=1, first_merge_rate=0.5, merged_steps=3)
+    expect(rows[("claude", "-")], "interrupted", steps=0, attempts=0, launches=1, incomplete_outcomes=1,
+           unknown_outcomes=1, first_launches=1, first_gate_observed=0, first_gate_pass_rate=None,
+           first_merge_known=0, first_merge_rate=None, merged_steps=0)
+    expect(rows[("local", "m-l")], "local", launches=1, first_launches=1, first_gate_pass_rate=0.0,
+           first_merge_rate=0.0, merged_steps=0)
+    expect(rows[("codex", "m2")], "fallback", launches=1, first_launches=0, first_gate_pass_rate=None,
+           first_merge_rate=None, merged_steps=1)
+    check(len(rows) == 4 and len(totals) == 1, f"an operator record made a route row: {sorted(rows)}")
+    expect(totals[0], "totals", launches=9, tracked_launches=8, legacy_launches=1, incomplete_outcomes=1,
+           unconfirmed_outcomes=1, unknown_outcomes=3, first_launches=6, first_gate_observed=5,
+           first_gate_passes=4, first_gate_pass_rate=0.8, first_merge_known=3, first_merges=1,
+           first_merge_rate=0.333, merged_steps=4, launches_per_merged_step=2.0, operator_merges=1,
+           operator_waits=2, unavailable_routes=1, setup_failures=1)
+
+    _, by_plan = report(one, two, by="plan")
+    expect(by_plan[0], "plan-a", plan="plan-a", merged_steps=3, tracked_launches=7, launches_per_merged_step=2.33)
+    expect(by_plan[1], "plan-b", plan="plan-b", merged_steps=1, first_merge_rate=1.0, launches_per_merged_step=1.0)
+
+    for form in ("md", "tsv"):
+        runs, ev, tot = tables(form, one, two)
+        check([r[:2] for r in runs[1:]] == [["claude", "m1"], ["codex", "m2"], ["local", "m-l"]],
+              f"{form} run table wrong: {runs}")
+        cells = {(r[0], r[1]): dict(zip(ev[0], r)) for r in ev[1:]}
+        expect(cells[("claude", "m1")], form + " claude", launches="6", unknown_outcomes="2", first_gate_passes="4",
+               first_gate_observed="4", first_gate_pass_rate="100%", first_merges="1", first_merge_known="2",
+               first_merge_rate="50%", merged_steps="3")
+        expect(cells[("claude", "-")], form + " interrupted", first_gate_pass_rate="n/a", first_merge_rate="n/a")
+        check(dict(zip(tot[0], tot[1])) == {k: str(v) for k, v in {
+            "launches": 9, "tracked_launches": 8, "legacy_launches": 1, "incomplete_outcomes": 1,
+            "unconfirmed_outcomes": 1, "unknown_outcomes": 3, "first_launches": 6, "first_gate_passes": 4,
+            "first_gate_observed": 5, "first_gate_pass_rate": "80%", "first_merges": 1, "first_merge_known": 3,
+            "first_merge_rate": "33%", "merged_steps": 4, "launches_per_merged_step": 2.0, "operator_merges": 1,
+            "operator_waits": 2, "unavailable_routes": 1, "setup_failures": 1}.items()},
+            f"{form} totals wrong: {tot}")
+        check(str(d) not in str((runs, ev, tot)), "output shows a path")
+
+    # the gate rate is 100% and the first-attempt merge rate is zero
+    one.write_text("\n".join(launch("g1", "01-a", "claude", "failed", stage="scope")) + "\n")
+    rows, totals = report(one)
+    expect(rows[("claude", "m1")], "scope rejection", first_pass_rate=1.0, first_gate_pass_rate=1.0,
+           first_merge_rate=0.0, merged_steps=0)
+    expect(totals[0], "no merge", launches_per_merged_step=None)
+
+    # an old ledger: no merge result is inferred. Attempt number 1 repeats; each gate line keeps its own launch.
+    one.write_text("\n".join([
+        run_line("01-a", "claude", 1), gate_line("01-a", "claude", 1, "fail"),
+        run_line("01-a", "claude", 1), gate_line("01-a", "claude", 1, "pass"),
+        run_line("02-b", "local", 1, model="m-l"),  # stopped before its gate line
+        run_line("02-b", "codex", 1, model="m2"), gate_line("02-b", "codex", 1, "pass"),
+    ]) + "\n")
+    rows, totals = report(one)
+    expect(rows[("claude", "m1")], "repeated legacy attempt", first_attempts_with_gate=2, first_pass_rate=0.5,
+           first_gate_observed=1, first_gate_pass_rate=0.0, first_merge_rate=None)
+    expect(rows[("local", "m-l")], "legacy without a gate", first_pass_rate=None, first_gate_observed=0)
+    expect(totals[0], "old ledger", launches=4, tracked_launches=0, legacy_launches=4, unknown_outcomes=4,
+           first_merge_known=0, first_merge_rate=None, merged_steps=0, launches_per_merged_step=None)
+
+    # a new verified merge, with the records of usage.py
+    one.write_text("")
+    common = ("--step", "01-a", "--route", "claude", "--attempt", "1")
+    aid = record(one, "--record", "start", *common)
+    with one.open("a") as f:
+        f.write(run_line("01-a", "claude", 1, attempt_id=aid) + "\n")
+    record(one, "--record-gate", "pass", *common, "--attempt-id", aid)
+    record(one, "--record", "outcome", *common, "--attempt-id", aid, "--stage", "merge", "--disposition", "merged",
+           "--gate", "pass", "--merged-head", "0123456789ab")
+    expect(report(one)[1][0], "verified merge", launches=1, unknown_outcomes=0, first_gate_pass_rate=1.0,
+           first_merge_rate=1.0, merged_steps=1, launches_per_merged_step=1.0)
+
+    # zero denominators
+    one.write_text("")
+    rows, totals = report(one)
+    check(not rows, "an empty ledger has no route rows")
+    expect(totals[0], "empty", launches=0, first_gate_pass_rate=None, first_merge_rate=None,
+           launches_per_merged_step=None)
+    expect(dict(zip(*tables("tsv", one)[2])), "empty tsv", first_merge_rate="n/a", launches_per_merged_step="n/a")
 
 print("PASS")
