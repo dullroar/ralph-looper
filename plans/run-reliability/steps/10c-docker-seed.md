@@ -1,6 +1,6 @@
 ---
 id: 10c-docker-seed
-status: pending
+status: done
 depends_on: [10b-ci-trigger-check]
 touches:
   - plans/run-reliability/fleet/render.py
@@ -10,9 +10,9 @@ touches:
   - plans/run-reliability/fleet/README.md
 lane: none
 gate: python3 plans/run-reliability/fleet/test_rollout.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude cli-default
+claimed_at: "2026-12-09T15:35:33Z"
+evidence: gate passed 2026-12-09 (driver-verified)
 ---
 
 # Put the Docker facts into the child seed
@@ -37,4 +37,4 @@ The gate passes and the step records the commands, results and revision. Keep th
 
 ## Resume notes
 
-(none)
+Done. Gate: `python3 plans/run-reliability/fleet/test_rollout.py` (13 tests OK) and `python3 scripts/check_context.py` (ok). Changed `render.py` (docker in touches, step line, route, target.json), `seed/steps/03-integrate.md`, `child.py` (docker result in verify), the seed test and `README.md`. The operator must run `reconcile --operator --refreeze`.
