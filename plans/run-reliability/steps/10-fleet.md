@@ -1,15 +1,15 @@
 ---
 id: 10-fleet
-status: pending
+status: done
 depends_on: [09-pilot-lessons]
 touches:
   - plans/run-reliability/steps/10-fleet.md
 lane: none
 agent: operator
 gate: python3 plans/run-reliability/fleet/check_rollout.py wave fleet
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: operator
+claimed_at: "2026-12-09T15:49:46Z"
+evidence: gate passed 2026-12-09 (operator step, driver-verified)
 ---
 
 # Run and publish each remaining adoption loop
