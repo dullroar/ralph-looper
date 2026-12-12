@@ -178,13 +178,33 @@ record_gate() {  # record_gate pass|fail : a short ledger line for the gate resu
 
 # ---- attempt records. These functions use the locals of run_step or run_operator. ----
 now_ms() { date +%s%3N; }
-timed_out() {  # timed_out RC START_MS LIMIT_MINUTES -> prints true or false
-  if [ "$1" = 124 ] && awk -v e="$(( $(now_ms) - $2 ))" -v m="$3" 'BEGIN{exit !(m > 0 && e >= m * 60000)}'; then
-    echo true
-  else
-    echo false
+run_timed() {  # run_timed MINUTES COMMAND : run in $swt, return the exit code and set $did_timeout
+  local returned_124 rc
+  # Reserve 124 for GNU timeout. A command that returns 124 reports it on fd 3 instead.
+  # Keep the command's stdout on the original log stream (fd 4 before the swap).
+  returned_124=$(
+    cd "$swt" || exit
+    timeout "${1}m" sh -c '
+      # GNU timeout sends TERM to the process group. Wait for the command to finish its cleanup.
+      trap ":" TERM
+      bash -c "$1" 3>&-
+      rc=$?
+      if [ "$rc" -eq 124 ]; then
+        printf "124\n" >&3 || exit 125
+        exit 0
+      fi
+      exit "$rc"
+    ' sh "$2" 3>&1 >&4 4>&-
+  )
+  rc=$?
+  did_timeout=false
+  if [ "$rc" -eq 124 ]; then
+    did_timeout=true
+  elif [ "$rc" -eq 0 ] && [ "$returned_124" = 124 ]; then
+    rc=124
   fi
-}
+  return "$rc"
+} 4>&1
 record_start() {  # record_start : write the start record and set aid. Call it just before a worker starts.
   launched=true
   aid="$(python3 -I "$HERE/lib/usage.py" --record start --ledger "$LEDGER" --step "$sid" --route "$exe" \
@@ -201,13 +221,12 @@ record_outcome() {  # record_outcome STAGE DISPOSITION : the terminal record. Em
   python3 -I "$HERE/lib/usage.py" "${a[@]}" > /dev/null 2>&1 || true
 }
 run_gate() {  # run_gate : run $gate in $swt. Sets gate_state, gate_exit and gate_timeout. Exit 0 if it passed.
-  local from
+  local did_timeout=false
   gate_state=fail
   [ -n "$gate" ] || return 1
-  from="$(now_ms)"
-  ( cd "$swt" && timeout "${GATE_TIMEOUT_MIN}m" bash -c "$gate" ) < /dev/null > "$WORK/logs/gate-$sid.out" 2>&1
+  run_timed "$GATE_TIMEOUT_MIN" "$gate" < /dev/null > "$WORK/logs/gate-$sid.out" 2>&1
   gate_exit=$?
-  gate_timeout="$(timed_out "$gate_exit" "$from" "$GATE_TIMEOUT_MIN")"
+  gate_timeout="$did_timeout"
   [ "$gate_exit" = 0 ] || return 1
   gate_state=pass
 }
@@ -275,8 +294,8 @@ run_operator() {
 run_step() {
   local sid="$1" swt="$WT/$1" br="step/$plan/$1" rel spec base tier model effort attempts out rc start secs
   local head_before prompt buf gate fm_agent fallback exe cmd runcmd ublock changed allowed_txt scope_rc
-  local aid="" launched=false t0 worker_exit="" worker_timeout="" changed_keys="" merged_head="" from head
-  local gate_state=none gate_exit="" gate_timeout=""
+  local aid="" launched=false t0 worker_exit="" worker_timeout="" changed_keys="" merged_head="" head
+  local gate_state=none gate_exit="" gate_timeout="" did_timeout=false
   t0="$(now_ms)"; exe="$agent"
   rel="$(step_rel "$sid")"; spec="$WORK/spec/$sid.md"
   attempts="$(cat "$WORK/attempts/$sid" 2>/dev/null || echo 0)"
@@ -328,10 +347,9 @@ run_step() {
     runcmd="$($PICK field "$spec" run)"
     record_start
     if [ -n "$runcmd" ]; then
-      from="$(now_ms)"
-      ( cd "$swt" && timeout "${STEP_TIMEOUT_MIN}m" bash -c "$runcmd" ) < /dev/null > "$out" 2> "$out.err"
+      run_timed "$STEP_TIMEOUT_MIN" "$runcmd" < /dev/null > "$out" 2> "$out.err"
       rc=$?
-      worker_timeout="$(timed_out "$rc" "$from" "$STEP_TIMEOUT_MIN")"
+      worker_timeout="$did_timeout"
     else
       echo "script step has no run: command" > "$out.err"; rc=2; worker_timeout=false
     fi
@@ -344,10 +362,9 @@ run_step() {
     sed -e "s/{{PLAN}}/$plan/g" -e "s/{{STEP}}/$sid/g" "$HERE/lib/PROMPT.md" > "$prompt"
     cmd="$(cmd_for "$exe")" || { record_outcome setup failed; echo fail > "$WORK/results/$sid"; printf '%s\n' "$buf"; return; }
     record_start
-    from="$(now_ms)"
-    ( cd "$swt" && timeout "${STEP_TIMEOUT_MIN}m" bash -c "$cmd" ) < "$prompt" > "$out" 2> "$out.err"
+    run_timed "$STEP_TIMEOUT_MIN" "$cmd" < "$prompt" > "$out" 2> "$out.err"
     rc=$?
-    worker_exit="$rc"; worker_timeout="$(timed_out "$rc" "$from" "$STEP_TIMEOUT_MIN")"
+    worker_exit="$rc"; worker_timeout="$did_timeout"
     secs=$(( $(date +%s) - start ))
     ublock="$(python3 -I "$HERE/lib/usage.py" --agent "$exe" --out "$out" --ledger "$LEDGER" --rc "$rc" \
         --seconds "$secs" --step "$sid" --tier "$tier" --model "$model" --effort "$effort" --route "$exe" --attempt "$((attempts+1))" \

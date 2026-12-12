@@ -499,6 +499,29 @@ class NoFalseSuccess(unittest.TestCase):
                 self.assertEqual(rc, 11, out)
                 self.assertTrue(t.outcomes()[-1]["worker_timeout"])
 
+    def test_bash_distinguishes_timeout_from_exit_124_with_fixed_clock(self) -> None:
+        t = Target(self, HERE, "bash")
+        t.loop_yaml("max_attempts: 1\ngate_timeout_minutes: 0.02\n")
+        t.step("01-a", ("a.txt",), "trap 'sleep 1; echo gate cleanup complete; exit 0' TERM; sleep 20")
+        t.commit("init")
+        fake_date = t.tmp / "date"
+        fake_date.write_text(
+            '#!/bin/sh\nif [ "$1" = +%s%3N ]; then echo 1700000000000; exit 0; fi\n'
+            'PATH="$TIMEOUT_TEST_PATH" exec date "$@"\n',
+            encoding="utf-8",
+        )
+        fake_date.chmod(0o755)
+        t.env.update(TIMEOUT_TEST_PATH=t.env["PATH"], PATH=f"{t.tmp}{os.pathsep}{t.env['PATH']}",
+                     AGENT_CMD_CLAUDE="exit 124")
+
+        rc, out = t.run()
+
+        self.assertEqual((rc, t.field("01-a", "status")), (11, "blocked"), out)
+        outcome = t.outcomes()[-1]
+        self.assertEqual((outcome["worker_exit"], outcome["worker_timeout"]), (124, False))
+        self.assertEqual((outcome["gate_exit"], outcome["gate_timeout"]), (124, True))
+        self.assertIn("gate cleanup complete", (t.work / "logs/gate-01-a.out").read_text())
+
     def test_merge_conflict_is_not_a_merge(self) -> None:
         agent = ('import os, subprocess\nfrom pathlib import Path\n'
                  'plan = os.environ["RALPH_WORK"] + "/demo/p/worktrees/_plan"\n'
