@@ -19,7 +19,6 @@ Read the list. Open only the plans whose "Read me when" line matches your task.
 
 <!-- BEGIN GENERATED INDEX -->
 
-* [test-ci-efficiency/plan.md](./test-ci-efficiency/plan.md)
-  Read me when: you need to keep test coverage while removing redundant test and CI work.
+<!-- Nothing to list yet. -->
 
 <!-- END GENERATED INDEX -->
