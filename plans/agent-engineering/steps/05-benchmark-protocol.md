@@ -1,11 +1,14 @@
 ---
 id: 05-benchmark-protocol
-status: pending
+status: done
 depends_on: []
 touches:
   - plans/agent-engineering/benchmark.md
 lane: none
 gate: test -s plans/agent-engineering/benchmark.md && python3 scripts/check_context.py
+claimed_by: codex gpt-6.1-terra
+claimed_at: "2026-12-12T15:58:26Z"
+evidence: gate passed 2026-12-12 (driver-verified)
 ---
 
 # Specify a repeatable instruction experiment
