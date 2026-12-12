@@ -46,9 +46,11 @@ class Runbook(unittest.TestCase):
         cls.tmp = Path(tmp.name)
         cls.runner = cls.tmp / "runner"
         # An inherited override can start a real agent or change a limit.
-        drop = ("AGENT_CMD", "RALPH_", "GIT_", "MAX_")
+        drop = ("AGENT_CMD", "RALPH_", "GIT_", "MAX_", "OPENAI_", "ANTHROPIC_", "AZURE_", "AWS_", "GH_", "GITHUB_", "CLAUDE_", "CODEX_", "COPILOT_")
         names = ("LOCAL_AGENT_CMD", "STEP_TIMEOUT_MIN", "GATE_TIMEOUT_MIN")
-        cls.env = {k: v for k, v in os.environ.items() if not k.startswith(drop) and k not in names}
+        cls.env = {k: v for k, v in os.environ.items()
+                   if not k.startswith(drop) and k not in names
+                   and not re.search(r"(?:TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL)", k, re.I)}
         cls.env.update(RALPH_WORK=str(cls.tmp / "work"), SLEEP_SECS="0",
                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
@@ -64,8 +66,13 @@ class Runbook(unittest.TestCase):
             subprocess.run(["git", "-C", str(cls.runner), *args], env=cls.env, check=True)
         cls.runs, cls.expects = blocks()
 
-    def run_block(self, name: str) -> str:
+    def run_block(self, name: str, driver: str = "bash") -> str:
         code, body = self.runs[name]
+        if driver == "pwsh":
+            body = body.replace("./ralph-looper --repo", "pwsh -NoProfile -File ./ralph-looper.ps1 -Repo")
+            for bash, powershell in (("--plan", "-Plan"), ("--jobs", "-Jobs"),
+                                     ("--max-iterations", "-MaxIterations")):
+                body = body.replace(bash, powershell)
         script = "set -e\n" + self.runs["env"][1] + body
         run = subprocess.run(["bash", "-c", script], cwd=self.runner, env=self.env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300)
@@ -111,6 +118,78 @@ class Runbook(unittest.TestCase):
         self.run_block("reconcile")
         self.run_block("finish")
         self.assertEqual((self.status("04-close"), self.launches("04-close")), ("done", 1))
+
+    def test_review_repair_replay(self) -> None:
+        driver = os.environ.get("RUNBOOK_DRIVER", "bash")
+        self.assertIn(driver, ("bash", "pwsh"))
+        if driver == "pwsh":
+            self.assertIsNotNone(shutil.which("pwsh"), "RUNBOOK_DRIVER=pwsh requires PowerShell 7")
+        # This test also runs alone; isolate its scratch paths from other examples.
+        shutil.rmtree(self.tmp / "parallel-demo", ignore_errors=True)
+        shutil.rmtree(self.tmp / "work/parallel-demo", ignore_errors=True)
+        self.run_block("setup")
+        self.run_block("launch", driver)
+        failure = self.run_block("evidence")
+        self.assertTrue(failure.rstrip().endswith("0"))
+        plan = self.tmp / "work/parallel-demo/parallel-plan/worktrees/_plan"
+        def git(*args: str) -> str:
+            return subprocess.check_output(["git", "-C", str(plan), *args], env=self.env, text=True).strip()
+        base = git("rev-parse", "main")
+        head = git("rev-parse", "HEAD")
+        record = self.tmp / "review.json"
+        event = self.tmp / "event.json"
+        def call(command: str, data=None, code=0, candidate=head):
+            args = ["python3", str(self.runner / "lib/review_cycle.py"), command, str(record)]
+            if data is not None:
+                event.write_text(json.dumps(data), encoding="utf-8")
+                args += ["--input", str(event)]
+            if command == "status":
+                args += ["--base", base, "--head", candidate]
+            result = subprocess.run(args, env=self.env, text=True, capture_output=True, check=False)
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            return json.loads(result.stdout or result.stderr)
+        # Validate what a fresh reviewer receives, before invoking the controller.
+        def validate_packet(packet):
+            missing = [key for key in ("base", "head", "rules", "contract", "files", "checks") if not packet.get(key)]
+            return "missing reviewer inputs: " + ", ".join(missing) if missing else "complete"
+        inputs = {"base": base, "head": head, "rules": git("show", f"{head}:AGENTS.md"), "contract": "web.help required",
+                  "files": ["plans/parallel-plan/src/web.csv", "plans/parallel-plan/steps/04-close.md"],
+                  "checks": ["closing gate"]}
+        self.assertEqual(validate_packet({k: v for k, v in inputs.items() if k not in ("rules", "head")}),
+                         "missing reviewer inputs: head, rules")
+        self.assertEqual(validate_packet(inputs), "complete")
+        call("init", {"target": "plan:parallel-plan", "round_limit": 2, "budget": "0"})
+        def reserve(launch, revision):
+            call("reserve", {"launch_id": launch, "base": base, "head": revision,
+                             "contract": inputs["contract"], "required_checks": ["closing gate"], "bound": "0"})
+        finding = {"id": "F1", "severity": "major", "requirement": "web.help route",
+                   "location": "plans/parallel-plan/src/web.csv", "scenario": "build registry",
+                   "consequence": "help route absent", "repair": "add route", "verification": "closing gate",
+                   "evidence": "closing gate count 0"}
+        def packet(revision, reviewer, findings, confirmations, check):
+            return {"complete": True, "base": base, "head": revision, "contract": inputs["contract"],
+                    "reviewer": reviewer, "findings_ref": "scratch gate output", "files": inputs["files"],
+                    "paths": ["plans/parallel-plan/"], "checks": {"closing gate": check},
+                    "remaining_risk": "none known", "findings": findings, "confirmations": confirmations}
+        reserve("one", head)
+        call("complete", {"launch_id": "one", "packet": packet(head, "fake-one", [finding], [], "fail"), "usage": "0"})
+        call("decide", {"id": "F1", "decision": "accept", "reason": "reproduced", "evidence": "closing gate count 0"})
+        self.run_block("amend")
+        self.run_block("validate")
+        self.run_block("resume", driver)
+        repaired = git("rev-parse", "HEAD")
+        gate = subprocess.run(["bash", "-c", "python3 -I plans/parallel-plan/tools/registry.py build && grep -c web.help plans/parallel-plan/out/registry.json"], cwd=plan, env=self.env, text=True, capture_output=True)
+        self.assertEqual((gate.returncode, gate.stdout.strip()), (0, "1"), gate.stderr)
+        self.assertEqual(call("status", code=2, candidate=repaired)["outcome"], "stale")
+        call("repair", {"id": "F1", "base": base, "head": repaired, "gate": "pass", "gate_evidence": "closing gate count 1"})
+        # Each CLI call is a new process; this is the restart before round two.
+        self.assertEqual(call("status", code=2, candidate=repaired)["outcome"], "stale")
+        reserve("two", repaired)
+        repeat = packet(repaired, "fake-two", [finding], [], "pass")
+        self.assertIn("reopening requires new evidence", call("complete", {"launch_id": "two", "packet": repeat, "usage": "0"}, code=1)["next_action"])
+        fresh = packet(repaired, "fake-two", [], [{"id": "F1", "evidence": "closing gate count 1"}], "pass")
+        call("complete", {"launch_id": "two", "packet": fresh, "usage": "0"})
+        self.assertEqual(call("status", candidate=repaired)["outcome"], "ready")
 
     def test_other_work_continues_while_a_step_waits(self) -> None:
         for name in ("wait-setup", "wait-launch", "wait-resume"):

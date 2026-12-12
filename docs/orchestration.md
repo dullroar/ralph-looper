@@ -407,6 +407,23 @@ result: 00a-approve done (operator gate passed
 ALL STEPS DONE
 ```
 
+## Optional fresh review and gated repair
+
+The operator controls this local cycle. It does not launch a reviewer or publish a PR. Keep the review record and evidence in the work directory. Use a clean, fixed candidate. Give a fresh reviewer a read-only packet with the full base and head commit IDs, the goal and acceptance criteria, the applicable repository rules, the changed files and diff, required checks, and prior decisions and evidence. Include how to reproduce each check and what is out of scope. After adoption, include the shared review skill. Tell the reviewer to report findings with severity, requirement, location, scenario, consequence, repair, verification and evidence. Record examined files and paths, check results including skips, and remaining risk. A missing rule or revision makes the input packet incomplete. Do not start the review until it is complete.
+
+For a PR, the operator fetches the exact base and head and checks both commit IDs before making the packet and again before publication. If host review threads are imported, read every page. Record the page coverage and any error. An incomplete collection stays visible and cannot support a claim that all threads were reviewed. Use the existing open and merge steps separately if the review happens after PR creation.
+
+`python3 lib/review_cycle.py` records JSON events; it does not verify the truth of their evidence. Supply each event in a JSON file with `--input`, without a `type` field. Use `init`, `reserve`, `complete`, `decide` and `repair` in that order. `status RECORD --base FULL_BASE --head FULL_HEAD` reports the outcome and exits 0 only for `ready`. The reservation fixes the revision, contract, checks and budget. The complete packet records the result. Decide each finding, with reasons and evidence. For an accepted critical or major finding, amend the plan with a scoped repair and preserve its gate. Run the normal driver, record the passing gate and exact new revision, and reserve a fresh independent review. The prior review cannot clear a changed candidate. A repeated claim needs new evidence. A confirmation needs evidence from the new candidate. A stopped process can resume from the record; inspect a stale lock before removing it. The owner controls paid launches, budget and publication.
+
+The following executable example uses the preceding scratch plan, fake reviewers and a script repair. It exercises the public CLI in separate processes, including a restart before the second review. It checks the incomplete input diagnostic, the original failing gate, the decision, the driver-verified repair, stale status, rejection of an unsupported repeated claim, and the new review. It creates and removes scratch repositories and makes no model or network calls. The test source defines the JSON events and is the copyable replay entry point:
+
+```bash
+RUNBOOK_DRIVER=bash python3 tests/test_runbook.py Runbook.test_review_repair_replay
+RUNBOOK_DRIVER=pwsh python3 tests/test_runbook.py Runbook.test_review_repair_replay
+```
+
+Both commands run from this repository in Bash. The second needs `pwsh` on `PATH` and fails if it is missing. It runs the same scenario through the PowerShell driver. The ordinary runbook gate uses Bash by default and does not claim a PowerShell result. The fake reviewer receives the rules, revision, contract, files and check list in the fixture. No actual reviewer host lifecycle is exercised. For a real review, retain the packet, output, decisions, gate log and any skipped checks with the exact revisions.
+
 ## Fresh-context handoff
 
 A new orchestrator has no chat history. It reads, in this order: `AGENTS.md`, `goal.md`, `plan.md`, the step files on the plan branch, `driver.out`, the gate log and `--reconcile-status` of each retained step. Record a handoff note in the plan folder or the step file when a decision is open:
