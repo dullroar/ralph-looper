@@ -15,6 +15,7 @@ Read the list. Open only the files whose "Read me when" line matches your task.
 
 <!-- BEGIN GENERATED INDEX -->
 
-<!-- Nothing to list yet. -->
+* [test-ci-efficiency.md](./test-ci-efficiency.md)
+  Read me when: you change test coverage, shared fixtures, CI groups or merge evidence.
 
 <!-- END GENERATED INDEX -->
