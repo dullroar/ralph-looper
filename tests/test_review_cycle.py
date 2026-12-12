@@ -164,6 +164,37 @@ class Cycle(unittest.TestCase):
         self.reserve("three", A, B, code=1)
         self.assertEqual(self.call("status", base=A, head=B, code=2)["outcome"], "stale")
 
+    def test_completed_cycle_mutations_block_handoff(self):
+        self.init()
+        self.reserve()
+        self.complete(self.packet(findings=[self.finding()]))
+        self.decide()
+        self.repair()
+        self.reserve("two", C, D)
+        self.complete(self.packet(C, D, reviewer="reviewer-two", confirmations=[{"id": "F1", "evidence": "test passed"}]), "two")
+        self.assertEqual(self.call("status", base=C, head=D)["outcome"], "ready")
+        clean = self.path.read_text(encoding="utf-8")
+
+        # The passing repair evidence stays in place when the candidate changes.
+        stale = self.call("status", base=C, head=A, code=2)
+        self.assertEqual(stale["outcome"], "stale")
+        self.assertIn("review the current base and head", stale["next_action"])
+
+        for kind, expected in (("decide", "accepted critical or major finding required"),
+                               ("repair", "new repair revision and gate evidence required")):
+            with self.subTest(mutation=kind):
+                record = json.loads(clean)
+                event = next(e for e in record["events"] if e["type"] == kind)
+                if kind == "decide":
+                    record["events"].remove(event)
+                else:
+                    event["gate"] = "skipped"
+                self.path.write_text(json.dumps(record), encoding="utf-8")
+                result = self.call("status", base=C, head=D, code=1)
+                self.assertIn(expected, str(result))
+                self.path.write_text(clean, encoding="utf-8")
+                self.assertEqual(self.call("status", base=C, head=D)["outcome"], "ready")
+
     def test_optional_improvements_do_not_block(self):
         self.init()
         self.reserve()
