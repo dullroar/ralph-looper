@@ -51,7 +51,8 @@ the command-to-producer map and any retained intentional overlap in evidence.
   separate required `controls` and `check` jobs remain independent gates.
   Plan preflight and context checks retain their distinct purposes. Shell
   suites and Python driver tests retain distinct assertions and may exercise
-  the same driver paths.
+  the same driver paths. The long-run job also runs the runbook review replay
+  once with `RUNBOOK_DRIVER=pwsh`, for distinct PowerShell evidence.
 - Run groups locally with `python3 scripts/run_runner_tests.py long-run`,
   `python3 scripts/run_runner_tests.py resume`,
   and `python3 scripts/run_runner_tests.py default`. Run shell suites with
@@ -63,5 +64,8 @@ the command-to-producer map and any retained intentional overlap in evidence.
   so long-run failed and the PowerShell shell suite was not run. Verify on a
   host with PowerShell. The default run also found a direct
   `test_explain_batch.py` failure in an earlier group run: a read-only `/tmp/.git` directory makes
-  scratch plans appear to belong to `/tmp`. The direct test also fails.
-  Reproduce on the hosted candidate. The group fails on this result.
+  scratch plans appear to belong to `/tmp`. The orchestrator reran the direct
+  test with a fresh temporary directory under `/dev/shm`, outside that marker.
+  All 15 unchanged tests passed. With a separately located PowerShell binary,
+  the direct PowerShell review replay passed in 19.551 seconds. Hosted evidence
+  remains required.

@@ -4,7 +4,6 @@
 Run me when: I need to run one CI group of Python runner tests.
 """
 import argparse
-import importlib.util
 from pathlib import Path
 import subprocess
 import sys
@@ -43,10 +42,7 @@ def inventory(test_dir, special=SPECIAL, required=REQUIRED):
 def run_file(path):
     if path.name in MANUAL:
         return subprocess.call([sys.executable, str(path)])
-    spec = importlib.util.spec_from_file_location(path.stem, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    suite = unittest.defaultTestLoader.loadTestsFromModule(module)
+    suite = unittest.TestLoader().discover(str(path.parent), pattern=path.name)
     if suite.countTestCases() == 0:
         print(f"No unittest cases in {path.name}", file=sys.stderr)
         return 1

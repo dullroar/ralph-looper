@@ -47,6 +47,11 @@ jobs:
           persist-credentials: false
       - run: command -v pwsh
       - run: python3 scripts/run_runner_tests.py ${{ matrix.group }}
+      - name: Replay the review cycle with PowerShell
+        if: matrix.group == 'long-run'
+        env:
+          RUNBOOK_DRIVER: pwsh
+        run: python3 tests/test_runbook.py Runbook.test_review_repair_replay
   runner-mixed:
     runs-on: ubuntu-latest
     steps:

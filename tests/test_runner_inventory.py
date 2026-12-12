@@ -44,6 +44,19 @@ class Inventory(unittest.TestCase):
             path.write_text("import unittest\n", encoding="utf-8")
             self.assertEqual(runner.run_file(path), 1)
 
+    def test_discovery_supports_dataclasses_and_sibling_imports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "helper.py").write_text("VALUE = 7\n", encoding="utf-8")
+            path = root / "test_sample.py"
+            path.write_text(
+                "from dataclasses import dataclass\nimport unittest\nfrom helper import VALUE\n"
+                "@dataclass\nclass Item:\n    value: int\n"
+                "class Sample(unittest.TestCase):\n"
+                "    def test_value(self):\n        self.assertEqual(Item(VALUE).value, 7)\n",
+                encoding="utf-8")
+            self.assertEqual(runner.run_file(path), 0)
+
     def test_workflow_aggregate_routes_all_results(self):
         workflow = (ROOT / ".github/workflows/context.yml").read_text(encoding="utf-8")
         aggregate = workflow.split("  runner-tests:\n", 1)[1]
