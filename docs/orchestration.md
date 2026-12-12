@@ -413,9 +413,35 @@ The operator controls this local cycle. It does not launch a reviewer or publish
 
 For a PR, the operator fetches the exact base and head and checks both commit IDs before making the packet and again before publication. If host review threads are imported, read every page. Record the page coverage and any error. An incomplete collection stays visible and cannot support a claim that all threads were reviewed. Use the existing open and merge steps separately if the review happens after PR creation.
 
+For a local review, set `BASE_REF` and `HEAD_REF` to the refs the operator selected. Run this in the target checkout, with `RALPH_WORK` set to an existing directory outside the checkout. The file list and diff use repository-relative paths. Put the real contract and required checks in the named files before you make the packet read-only. Add any other applicable rules and source files at their repository-relative paths. Give this directory to the fresh reviewer through the selected host's read-only input mechanism. Check the host's actual isolation before relying on it.
+
+```bash
+set -e
+BASE_REF=main
+HEAD_REF=HEAD
+base=$(git rev-parse --verify "${BASE_REF}^{commit}")
+head=$(git rev-parse --verify "${HEAD_REF}^{commit}")
+packet=$(mktemp -d "${RALPH_WORK:?Set RALPH_WORK outside the checkout}/review-packet.XXXXXXXX")
+printf '%s\n' "$base" > "$packet/base"
+printf '%s\n' "$head" > "$packet/head"
+git show "$head:AGENTS.md" > "$packet/rules.md"
+git diff "$base" "$head" > "$packet/diff.patch"
+git diff --name-only "$base" "$head" > "$packet/files.txt"
+printf '%s\n' 'Replace with the goal, acceptance criteria and scope.' > "$packet/contract.txt"
+printf '%s\n' 'Replace with required checks and commands.' > "$packet/checks.txt"
+printf 'Complete packet: %s\n' "$packet"
+```
+
+Edit the packet in the same shell. Then make it read-only and supply it:
+
+```bash
+chmod -R a-w "$packet"
+printf 'Supply read-only packet: %s\n' "$packet"
+```
+
 `python3 lib/review_cycle.py` records JSON events; it does not verify the truth of their evidence. Supply each event in a JSON file with `--input`, without a `type` field. Use `init`, `reserve`, `complete`, `decide` and `repair` in that order. `status RECORD --base FULL_BASE --head FULL_HEAD` reports the outcome and exits 0 only for `ready`. The reservation fixes the revision, contract, checks and budget. The complete packet records the result. Decide each finding, with reasons and evidence. For an accepted critical or major finding, amend the plan with a scoped repair and preserve its gate. Run the normal driver, record the passing gate and exact new revision, and reserve a fresh independent review. The prior review cannot clear a changed candidate. A repeated claim needs new evidence. A confirmation needs evidence from the new candidate. A stopped process can resume from the record; inspect a stale lock before removing it. The owner controls paid launches, budget and publication.
 
-The following executable example uses the preceding scratch plan, fake reviewers and a script repair. It exercises the public CLI in separate processes, including a restart before the second review. It checks the incomplete input diagnostic, the original failing gate, the decision, the driver-verified repair, stale status, rejection of an unsupported repeated claim, and the new review. It creates and removes scratch repositories and makes no model or network calls. The test source defines the JSON events and is the copyable replay entry point:
+The following executable example uses the preceding scratch plan, fake reviewers and a script repair. It exercises the public CLI in separate processes, including a restart before the second review. It checks the incomplete input diagnostic, the original failing gate, the decision, the driver-verified repair and closing gate, stale status, rejection of an unsupported repeated claim, and the new review. It creates and removes scratch repositories and makes no model or network calls. The [test source](../tests/test_runbook.py) defines the JSON events and is the copyable replay entry point:
 
 ```bash
 RUNBOOK_DRIVER=bash python3 tests/test_runbook.py Runbook.test_review_repair_replay

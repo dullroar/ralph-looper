@@ -71,8 +71,10 @@ class Runbook(unittest.TestCase):
         if driver == "pwsh":
             body = body.replace("./ralph-looper --repo", "pwsh -NoProfile -File ./ralph-looper.ps1 -Repo")
             for bash, powershell in (("--plan", "-Plan"), ("--jobs", "-Jobs"),
-                                     ("--max-iterations", "-MaxIterations")):
-                body = body.replace(bash, powershell)
+                                     ("--max-iterations", "-MaxIterations"),
+                                     ("--reconcile", "-Reconcile"), ("--plan-head", "-PlanHead"),
+                                     ("--reason", "-Reason"), ("--verify-only", "-VerifyOnly")):
+                body = re.sub(re.escape(bash) + r"(?![\w-])", powershell, body)
         script = "set -e\n" + self.runs["env"][1] + body
         run = subprocess.run(["bash", "-c", script], cwd=self.runner, env=self.env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300)
@@ -152,44 +154,58 @@ class Runbook(unittest.TestCase):
         def validate_packet(packet):
             missing = [key for key in ("base", "head", "rules", "contract", "files", "checks") if not packet.get(key)]
             return "missing reviewer inputs: " + ", ".join(missing) if missing else "complete"
-        inputs = {"base": base, "head": head, "rules": git("show", f"{head}:AGENTS.md"), "contract": "web.help required",
-                  "files": ["plans/parallel-plan/src/web.csv", "plans/parallel-plan/steps/04-close.md"],
-                  "checks": ["closing gate"]}
+        def reviewer_inputs(revision):
+            files = ("plans/parallel-plan/src/web.csv", "plans/parallel-plan/steps/04-close.md")
+            return {"base": base, "head": revision, "rules": git("show", f"{revision}:AGENTS.md"),
+                    "contract": "web.help required", "files": {name: git("show", f"{revision}:{name}") for name in files},
+                    "checks": ["closing gate"]}
+        inputs = reviewer_inputs(head)
         self.assertEqual(validate_packet({k: v for k, v in inputs.items() if k not in ("rules", "head")}),
                          "missing reviewer inputs: head, rules")
         self.assertEqual(validate_packet(inputs), "complete")
         call("init", {"target": "plan:parallel-plan", "round_limit": 2, "budget": "0"})
-        def reserve(launch, revision):
-            call("reserve", {"launch_id": launch, "base": base, "head": revision,
-                             "contract": inputs["contract"], "required_checks": ["closing gate"], "bound": "0"})
+        def reserve(launch, packet_inputs):
+            call("reserve", {"launch_id": launch, "base": packet_inputs["base"], "head": packet_inputs["head"],
+                             "contract": packet_inputs["contract"], "required_checks": packet_inputs["checks"], "bound": "0"})
         finding = {"id": "F1", "severity": "major", "requirement": "web.help route",
                    "location": "plans/parallel-plan/src/web.csv", "scenario": "build registry",
                    "consequence": "help route absent", "repair": "add route", "verification": "closing gate",
                    "evidence": "closing gate count 0"}
-        def packet(revision, reviewer, findings, confirmations, check):
-            return {"complete": True, "base": base, "head": revision, "contract": inputs["contract"],
-                    "reviewer": reviewer, "findings_ref": "scratch gate output", "files": inputs["files"],
+        def packet(packet_inputs, reviewer, findings, confirmations, check):
+            self.assertEqual(validate_packet(packet_inputs), "complete")
+            self.assertEqual(packet_inputs, reviewer_inputs(packet_inputs["head"]))
+            return {"complete": True, "base": packet_inputs["base"], "head": packet_inputs["head"], "contract": packet_inputs["contract"],
+                    "reviewer": reviewer, "findings_ref": "scratch gate output", "files": list(packet_inputs["files"]),
                     "paths": ["plans/parallel-plan/"], "checks": {"closing gate": check},
                     "remaining_risk": "none known", "findings": findings, "confirmations": confirmations}
-        reserve("one", head)
-        call("complete", {"launch_id": "one", "packet": packet(head, "fake-one", [finding], [], "fail"), "usage": "0"})
+        reserve("one", inputs)
+        call("complete", {"launch_id": "one", "packet": packet(inputs, "fake-one", [finding], [], "fail"), "usage": "0"})
         call("decide", {"id": "F1", "decision": "accept", "reason": "reproduced", "evidence": "closing gate count 0"})
         self.run_block("amend")
         self.run_block("validate")
         self.run_block("resume", driver)
+        intermediate = git("rev-parse", "HEAD")
+        self.assertEqual(call("status", code=2, candidate=intermediate)["outcome"], "stale")
+        self.run_block("reconcile", driver)
+        self.run_block("finish", driver)
+        self.assertEqual(self.status("04-close"), "done")
         repaired = git("rev-parse", "HEAD")
+        self.assertNotEqual(intermediate, repaired)
         gate = subprocess.run(["bash", "-c", "python3 -I plans/parallel-plan/tools/registry.py build && grep -c web.help plans/parallel-plan/out/registry.json"], cwd=plan, env=self.env, text=True, capture_output=True)
         self.assertEqual((gate.returncode, gate.stdout.strip()), (0, "1"), gate.stderr)
         self.assertEqual(call("status", code=2, candidate=repaired)["outcome"], "stale")
-        call("repair", {"id": "F1", "base": base, "head": repaired, "gate": "pass", "gate_evidence": "closing gate count 1"})
+        call("repair", {"id": "F1", "base": base, "head": repaired, "gate": "pass", "gate_evidence": "driver reconciled 04-close and passed closing gate; count 1"})
         # Each CLI call is a new process; this is the restart before round two.
         self.assertEqual(call("status", code=2, candidate=repaired)["outcome"], "stale")
-        reserve("two", repaired)
-        repeat = packet(repaired, "fake-two", [finding], [], "pass")
+        fresh_inputs = reviewer_inputs(repaired)
+        self.assertNotEqual(inputs["files"], fresh_inputs["files"])
+        reserve("two", fresh_inputs)
+        repeat = packet(fresh_inputs, "fake-two", [finding], [], "pass")
         self.assertIn("reopening requires new evidence", call("complete", {"launch_id": "two", "packet": repeat, "usage": "0"}, code=1)["next_action"])
-        fresh = packet(repaired, "fake-two", [], [{"id": "F1", "evidence": "closing gate count 1"}], "pass")
+        fresh = packet(fresh_inputs, "fake-two", [], [{"id": "F1", "evidence": "driver closing gate count 1"}], "pass")
         call("complete", {"launch_id": "two", "packet": fresh, "usage": "0"})
         self.assertEqual(call("status", candidate=repaired)["outcome"], "ready")
+        self.assertEqual(call("status", code=2, candidate=head)["outcome"], "stale")
 
     def test_other_work_continues_while_a_step_waits(self) -> None:
         for name in ("wait-setup", "wait-launch", "wait-resume"):
