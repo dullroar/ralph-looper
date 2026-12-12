@@ -1,6 +1,6 @@
 ---
 id: 03-merge-evidence
-status: pending
+status: done
 depends_on: [02-ci-inventory]
 touches:
   - scripts/prit-lib.sh
@@ -9,6 +9,9 @@ touches:
   - docs/prit.md
 lane: none
 gate: bash -n scripts/prit-04-merge.sh && bash -n scripts/prit-lib.sh && python3 tests/test_prit_ci.py && python3 scripts/check_context.py
+claimed_by: codex gpt-6.1-terra
+claimed_at: "2026-12-12T17:06:21Z"
+evidence: gate passed 2026-12-12 (driver-verified)
 ---
 
 # Require current, successful PR evidence
