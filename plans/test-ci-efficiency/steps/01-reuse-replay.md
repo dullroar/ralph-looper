@@ -1,11 +1,14 @@
 ---
 id: 01-reuse-replay
-status: pending
+status: done
 depends_on: []
 touches:
   - tests/test_runbook.py
 lane: none
 gate: python3 tests/test_runbook.py && RUNBOOK_DRIVER=pwsh python3 tests/test_runbook.py Runbook.test_review_repair_replay && python3 scripts/check_context.py
+claimed_by: codex gpt-6.1-terra
+claimed_at: "2026-12-12T16:58:23Z"
+evidence: gate passed 2026-12-12 (driver-verified)
 ---
 
 # Reuse the runbook repair fixture
