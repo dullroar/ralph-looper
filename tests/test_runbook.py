@@ -107,20 +107,6 @@ class Runbook(unittest.TestCase):
     def test_planner_finds_the_source(self) -> None:
         self.run_block("trace")
 
-    def test_defect_amendment_and_recovery(self) -> None:
-        self.run_block("setup")
-        self.run_block("launch")
-        self.assertEqual((self.status("04-close"), self.launches("04-close")), ("pending", 1))
-        for name in ("evidence", "amend", "validate", "early"):
-            self.run_block(name)
-        self.run_block("resume")
-        # The closing step is stale: the repair ran, the closing step got no new worker.
-        self.assertEqual((self.status("03b-help"), self.status("04-close")), ("done", "pending"))
-        self.assertEqual(self.launches("04-close"), 1)
-        self.run_block("reconcile")
-        self.run_block("finish")
-        self.assertEqual((self.status("04-close"), self.launches("04-close")), ("done", 1))
-
     def test_review_repair_replay(self) -> None:
         driver = os.environ.get("RUNBOOK_DRIVER", "bash")
         self.assertIn(driver, ("bash", "pwsh"))
@@ -131,6 +117,7 @@ class Runbook(unittest.TestCase):
         shutil.rmtree(self.tmp / "work/parallel-demo", ignore_errors=True)
         self.run_block("setup")
         self.run_block("launch", driver)
+        self.assertEqual((self.status("04-close"), self.launches("04-close")), ("pending", 1))
         failure = self.run_block("evidence")
         self.assertTrue(failure.rstrip().endswith("0"))
         plan = self.tmp / "work/parallel-demo/parallel-plan/worktrees/_plan"
@@ -183,12 +170,16 @@ class Runbook(unittest.TestCase):
         call("decide", {"id": "F1", "decision": "accept", "reason": "reproduced", "evidence": "closing gate count 0"})
         self.run_block("amend")
         self.run_block("validate")
+        self.run_block("early", driver)
         self.run_block("resume", driver)
+        # The repair ran, but the stale closing step got no new worker.
+        self.assertEqual((self.status("03b-help"), self.status("04-close")), ("done", "pending"))
+        self.assertEqual(self.launches("04-close"), 1)
         intermediate = git("rev-parse", "HEAD")
         self.assertEqual(call("status", code=2, candidate=intermediate)["outcome"], "stale")
         self.run_block("reconcile", driver)
         self.run_block("finish", driver)
-        self.assertEqual(self.status("04-close"), "done")
+        self.assertEqual((self.status("04-close"), self.launches("04-close")), ("done", 1))
         repaired = git("rev-parse", "HEAD")
         self.assertNotEqual(intermediate, repaired)
         gate = subprocess.run(["bash", "-c", "python3 -I plans/parallel-plan/tools/registry.py build && grep -c web.help plans/parallel-plan/out/registry.json"], cwd=plan, env=self.env, text=True, capture_output=True)

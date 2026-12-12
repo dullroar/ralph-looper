@@ -43,6 +43,8 @@ Read the list. Run only the scripts whose "Run me when" line matches your task.
   Run me when: step 4 of /prit merged the PR, or the user asks to remove obsolete branches.
 * [prit-lib.sh](./prit-lib.sh)
   Run me when: never directly. The prit-*.sh scripts source it.
+* [run_runner_tests.py](./run_runner_tests.py)
+  Run me when: I need to run one CI group of Python runner tests.
 * [scan_secrets.py](./scan_secrets.py)
   Run me when: I changed AGENTS.md, CLAUDE.md, docs/, memory/ or plans/, and before every pull request.
 * [secret_guard.py](./secret_guard.py)
