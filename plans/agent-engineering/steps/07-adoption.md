@@ -1,6 +1,6 @@
 ---
 id: 07-adoption
-status: pending
+status: done
 depends_on: [04-control-probes, 05-benchmark-protocol, 06-template]
 touches:
   - AGENTS.md
@@ -10,6 +10,9 @@ touches:
   - plans/agent-engineering/records/replay.md
 lane: none
 gate: cmp .agents/skills/review/SKILL.md .claude/skills/review/SKILL.md && grep -Fq 'Some ideas here were taken from [Ponytail](https://github.com/DietrichGebert/ponytail) with great gratitude.' README.md && test -s plans/agent-engineering/records/replay.md && python3 scripts/check_context.py && python3 scripts/plan_preflight.py --all && python3 tests/test_review_cycle.py && python3 tests/test_runbook.py && python3 tests/test_resume_amendment.py && bash tests/run.sh && command -v pwsh && bash tests/run-pwsh.sh
+claimed_by: codex gpt-6.1-terra
+claimed_at: "2026-12-12T16:25:34Z"
+evidence: gate passed 2026-12-12 (driver-verified)
 ---
 
 # Adopt the shared guidance and verify the full workflow
