@@ -1,12 +1,15 @@
 ---
 id: 01-planner-worker
-status: pending
+status: done
 depends_on: []
 touches:
   - docs/planning.md
   - lib/PROMPT.md
 lane: none
 gate: python3 scripts/check_context.py && python3 tests/test_runbook.py
+claimed_by: codex gpt-6.1-terra
+claimed_at: "2026-12-12T15:50:35Z"
+evidence: gate passed 2026-12-12 (driver-verified)
 ---
 
 # Give planners and workers an implementation order
