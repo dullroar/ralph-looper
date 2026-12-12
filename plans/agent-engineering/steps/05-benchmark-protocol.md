@@ -17,3 +17,8 @@ Compare a bare agent, pinned Ponytail, the current repository rules, rules plus 
 Define cost per verified completion, hidden correctness, mutation detection and survival, first-attempt gates, regressions, changes outside scope, code and dependency growth, context tokens, elapsed time, human interventions and interrupted-run recovery. Publish numerator, denominator, repeats, failed or unknown runs, and uncertainty. Report mutation detection across all cases as well as among cases with tests. Missing cost stays unknown. Treat code size as descriptive. Predeclare what would justify adoption, revision or rollback with correctness and control outcomes protected first.
 
 Give a sample result format and a dry-run checklist. State who must approve the live runs, tasks, data, model and cost. The parent can finish with the protocol. Paid experiments and comparative performance claims require a separate run.
+
+## Evidence
+
+- `test -s plans/agent-engineering/benchmark.md && python3 scripts/check_context.py`: passed.
+- The protocol specifies an offline dry run for a separate project. No live benchmark, model, API, or network call was run.
