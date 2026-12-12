@@ -6,7 +6,7 @@ gist: "Read me when: you want to adopt Ponytail's implementation and review idea
 
 ## Design
 
-Ask the planner to justify the work, trace existing behavior and choose the smallest complete change before fixing `touches` and gates. Give the worker the same order of choices and a way to escalate a plan that now needs a different scope. For review, require concrete evidence and record what was skipped. Use the existing role boundaries, [plan workflow](../../docs/planning.md), [repair process](../../docs/orchestration.md) and [publication workflow](../../docs/prit.md).
+Ask the planner to justify the work, trace existing behavior and choose the smallest complete change before fixing `touches` and gates. Give the worker the same order of choices and a way to escalate a plan that now needs a different scope. For review, require concrete evidence and record what was skipped. Use the existing role boundaries, [plan workflow](../../../docs/planning.md), [repair process](../../../docs/orchestration.md) and [publication workflow](../../../docs/prit.md).
 
 Start review as an opt-in, local workflow. A fresh reviewer examines a fixed snapshot. The orchestrator records decisions and turns accepted critical or major findings into scoped repair steps. The operator controls review launches and publication. A small Python command checks the cycle’s evidence and limits. The normal runner executes and verifies any repair. Completion of the review cycle is one input to the operator’s decision to publish. Existing plans and `/prit` use their current entry points.
 
