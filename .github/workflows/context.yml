@@ -2,21 +2,21 @@ name: context
 on:
   pull_request:
   push:
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   controls:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
-      - name: Run the deterministic controls
-        run: python3 scripts/check_context.py
-      - name: Secret guard on all tracked files
-        run: python3 scripts/secret_guard.py --tracked
+          persist-credentials: false
+      - run: python3 scripts/check_context.py
+      - run: python3 scripts/secret_guard.py --tracked
       - name: Secret guard on every commit of the pull request
         if: github.event_name == 'pull_request'
         env:
@@ -28,48 +28,50 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
-      - name: Check indexes, plans, links and secrets
-        run: python3 scripts/check_context.py
+          persist-credentials: false
       - name: Plan preflight on all plans
         run: python3 scripts/plan_preflight.py --all
-      - name: Secret guard on all tracked files
-        run: python3 scripts/secret_guard.py --tracked
-      - name: Secret guard on every commit of the pull request
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/secret_guard.py --range "$BASE_SHA..$HEAD_SHA"
-  runner-tests:
+  runner-python:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [long-run, resume]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
-      - name: End-to-end test with a fake agent
-        run: bash tests/run.sh
-      - name: Test fanout
-        run: python3 tests/test_fanout.py
-      - name: Test report
-        run: python3 tests/test_report.py
-      - name: Test check_records
-        run: python3 tests/test_check_records.py
-      - name: Test secret_guard
-        run: python3 tests/test_secret_guard.py
-      - name: Require PowerShell and test the PowerShell driver
-        run: command -v pwsh && bash tests/run-pwsh.sh
-      - name: Test target preflight
-        run: python3 tests/test_target_preflight.py
-      - name: Test the long-run replay
-        run: python3 tests/test_long_run.py
-      - name: Test explain batch
-        run: python3 tests/test_explain_batch.py
-      - name: Test resume and amendment
-        run: python3 tests/test_resume_amendment.py
-      - name: Test the runbook
-        run: python3 tests/test_runbook.py
-      - name: Test the review cycle
-        run: python3 tests/test_review_cycle.py
+          persist-credentials: false
+      - run: command -v pwsh
+      - run: python3 scripts/run_runner_tests.py ${{ matrix.group }}
+      - name: Replay the review cycle with PowerShell
+        if: matrix.group == 'long-run'
+        env:
+          RUNBOOK_DRIVER: pwsh
+        run: python3 tests/test_runbook.py Runbook.test_review_repair_replay
+  runner-mixed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash tests/run.sh
+      - run: command -v pwsh && bash tests/run-pwsh.sh
+      - run: python3 scripts/run_runner_tests.py default
+  runner-tests:
+    if: always()
+    needs: [controls, check, runner-python, runner-mixed]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every producer to succeed
+        env:
+          CONTROLS: ${{ needs.controls.result }}
+          CHECK: ${{ needs.check.result }}
+          PYTHON: ${{ needs.runner-python.result }}
+          MIXED: ${{ needs.runner-mixed.result }}
+        run: test "$CONTROLS" = success && test "$CHECK" = success && test "$PYTHON" = success && test "$MIXED" = success
