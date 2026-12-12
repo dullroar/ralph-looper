@@ -96,8 +96,109 @@ ci_state() {
     fail/* | */failure | */error) echo fail ;;
     pending/* | */pending) echo pending ;;
     none/none) echo none ;;
-    *) echo pass ;;
+    pass/success | pass/none | none/success) echo pass ;;
+    *) echo fail ;;
   esac
+}
+
+# Verify the trusted workflow and named jobs for the same-repository PR candidate.
+# The host branch rules must enforce a current base at merge time.
+verify_pr_evidence() {
+  python3 - "$@" <<'PY'
+import json
+from datetime import datetime
+import subprocess
+import sys
+from urllib.parse import quote
+
+number, sha, branch, *required = sys.argv[1:]
+root = 'repos/{owner}/{repo}'
+
+def api(path, pages=False):
+    args = ['gh', 'api', root + path]
+    if pages:
+        args += ['--paginate', '--slurp']
+    result = subprocess.run(args, text=True, capture_output=True, check=True)
+    return json.loads(result.stdout)
+
+def insist(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+def snapshot():
+    repo = api('')
+    pr = api('/pulls/' + number)
+    name, base = repo['full_name'], repo['default_branch']
+    insist(isinstance(name, str) and bool(name) and isinstance(base, str) and bool(base), 'invalid repository')
+    current = api('/branches/' + base)['commit']['sha']
+    insist(isinstance(current, str) and len(current) == 40, 'invalid base SHA')
+    insist(pr['number'] == int(number) and pr['state'] == 'open', 'PR is not open')
+    insist(pr['head']['sha'] == sha and pr['head']['ref'] == branch, 'PR head differs')
+    insist(pr['head']['repo']['full_name'] == name and pr['base']['repo']['full_name'] == name, 'PR is not same-repository')
+    insist(pr['base']['ref'] == base and pr['base']['sha'] == current, 'PR base is not current default branch')
+    created = datetime.fromisoformat(pr['created_at'].replace('Z', '+00:00'))
+    insist(created.utcoffset() is not None, 'invalid PR creation time')
+    return name, base, current, created
+
+def latest_run(name, base, current, created):
+    pages = api('/actions/workflows/context.yml/runs?event=pull_request&per_page=100&branch=' + quote(branch, safe=''), True)
+    insist(isinstance(pages, list) and pages, 'missing workflow runs')
+    runs = []
+    for page in pages:
+        insist(isinstance(page, dict) and isinstance(page.get('workflow_runs'), list), 'invalid workflow runs')
+        for run in page['workflow_runs']:
+            insist(isinstance(run, dict), 'invalid workflow run')
+            if run.get('head_branch') != branch or (run.get('head_repository') or {}).get('full_name') != name:
+                continue
+            insist(run.get('event') == 'pull_request' and isinstance(run.get('path'), str) and run['path'].split('@')[0] == '.github/workflows/context.yml', 'invalid workflow producer')
+            prs = run['pull_requests']
+            insist(isinstance(prs, list), 'invalid PR associations')
+            run_created = datetime.fromisoformat(run['created_at'].replace('Z', '+00:00'))
+            insist(run_created.utcoffset() is not None, 'invalid run creation time')
+            if run_created < created:
+                continue
+            if prs:
+                matches = [p for p in prs if p['number'] == int(number)]
+                if not matches:
+                    continue
+                insist(len(matches) == 1, 'duplicate PR association')
+            insist(type(run['run_number']) is int and type(run['run_attempt']) is int and type(run['id']) is int, 'invalid run identity')
+            runs.append(run)
+    insist(runs, 'no matching workflow run')
+    runs.sort(key=lambda r: (r['run_number'], r['run_attempt']), reverse=True)
+    run = runs[0]
+    insist(len(runs) == 1 or (run['run_number'], run['run_attempt']) != (runs[1]['run_number'], runs[1]['run_attempt']), 'ambiguous latest run')
+    insist(run['head_sha'] == sha and run['status'] == 'completed' and run['conclusion'] == 'success', 'latest workflow run is not successful for this head')
+    if run['pull_requests']:
+        p = next(p for p in run['pull_requests'] if p['number'] == int(number))
+        insist(p['head']['ref'] == branch and p['head']['sha'] == sha and p['base']['ref'] == base and p['base']['sha'] == current, 'PR association differs')
+    return run
+
+try:
+    insist(required and len(set(required)) == len(required), 'invalid required job names')
+    name, base, current, created = snapshot()
+    subprocess.run(['git', 'merge-base', '--is-ancestor', current, sha], check=True, capture_output=True)
+    run = latest_run(name, base, current, created)
+    pages = api('/actions/runs/%s/attempts/%s/jobs?per_page=100' % (run['id'], run['run_attempt']), True)
+    insist(isinstance(pages, list) and pages, 'missing jobs')
+    jobs = []
+    for page in pages:
+        insist(isinstance(page, dict) and isinstance(page.get('jobs'), list), 'invalid jobs')
+        jobs.extend(page['jobs'])
+    for job_name in required:
+        matches = [j for j in jobs if isinstance(j, dict) and j.get('name') == job_name]
+        insist(len(matches) == 1, 'missing or duplicate required job: ' + job_name)
+        job = matches[0]
+        insist(job['run_id'] == run['id'] and job['head_sha'] == sha and job['status'] == 'completed' and job['conclusion'] == 'success', 'required job did not succeed: ' + job_name)
+    insist(snapshot() == (name, base, current, created), 'PR or base changed during verification')
+    latest = latest_run(name, base, current, created)
+    insist((latest['id'], latest['run_number'], latest['run_attempt']) ==
+           (run['id'], run['run_number'], run['run_attempt']), 'workflow run changed during verification')
+    print('workflow: current successful run and required jobs')
+except (ValueError, KeyError, TypeError, AttributeError, IndexError, subprocess.SubprocessError, OSError) as exc:
+    print('prit: cannot verify PR evidence: ' + str(exc), file=sys.stderr)
+    sys.exit(1)
+PY
 }
 
 # Head commits of the merged PRs of a branch, one per line.

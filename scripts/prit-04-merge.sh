@@ -24,7 +24,7 @@ sha=$(git rev-parse HEAD)
 remote_sha=$(gh api "repos/{owner}/{repo}/pulls/$n" --jq .head.sha)
 [ "$sha" = "$remote_sha" ] || die "PR #$n head ($remote_sha) differs from the local HEAD ($sha). Push or pull first."
 
-# Checks may not be registered for a few seconds after a push. Before we accept "none", look again.
+# Checks may not be registered for a few seconds after a push. Retry before refusing "none".
 ci=$(ci_state "$sha")
 for _ in 1 2 3 4; do
   [ "$ci" = "none" ] || break
@@ -34,7 +34,7 @@ done
 echo "checks: $ci"
 case "$ci" in
   pass) ;;
-  none) echo "NOTE: PR #$n has no checks. Continuing." ;;
+  none) die "PR #$n has no commit checks. Run this script again when they are registered." ;;
   pending) die "checks of PR #$n are still pending. Run this script again when they finish." ;;
   *) die "checks of PR #$n failed. Fix them. This script does not bypass checks." ;;
 esac
@@ -48,6 +48,8 @@ for _ in 1 2 3 4 5; do
 done
 echo "mergeable_state: $ms"
 [ "$ms" != "dirty" ] || die "PR #$n has merge conflicts. Resolve them first."
+
+verify_pr_evidence "$n" "$sha" "$branch" controls check runner-tests
 
 # The host can return an error (502, 405 "already in progress", an empty reply) and still finish the
 # merge a little later. So an error here is not final: look at the PR before you decide. The call

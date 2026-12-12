@@ -34,3 +34,12 @@ merge test. Use fixtures and fake gh, with no external writes. Document the
 merge check and any race that only GitHub branch rules can eliminate.
 
 Required job names are controls, check and runner-tests.
+
+## Evidence
+
+- The merge helper requires the current workflow run and all three jobs. It
+  checks the current base ancestry and rechecks the PR, base, and run attempt.
+- Fake REST responses and local Git commits test successful squash merge,
+  exact SHA, required jobs, stale and malformed evidence, API errors, existing
+  checks, and changes to the base or run during verification.
+- Gate: `bash -n scripts/prit-04-merge.sh && bash -n scripts/prit-lib.sh && python3 tests/test_prit_ci.py && python3 scripts/check_context.py`.

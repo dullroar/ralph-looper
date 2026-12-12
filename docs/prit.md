@@ -30,6 +30,20 @@ The operator can run the [optional local review and repair cycle](orchestration.
 
 The scripts use only the REST API (`gh api`), never `gh pr ...`. Those commands use the GraphQL API. GraphQL had an outage while REST kept working. One path is easier to test than a main path and a fallback.
 
+## Merge evidence
+
+Step 4 supports a same-repository PR to the current default branch. The current
+base commit must be an ancestor of the PR head. The helper requires the latest
+matching `context.yml` pull request run and its `controls`, `check`, and
+`runner-tests` jobs to finish successfully for that head and run attempt.
+Missing, stale, skipped, failed, or invalid evidence blocks the merge. If a
+partial rerun does not provide all required jobs, rerun the full workflow.
+
+The helper rechecks the PR and default branch before the merge request and
+passes the head SHA to GitHub. The base can still change between that check and
+the request. A strict latest-base branch rule is necessary to close that race.
+The local repository must have the current base commit for the ancestry check.
+
 ## Rules that the agent follows
 
 - At step 1, the agent summarizes each group of uncommitted files and recommends commit, discard or stash. You decide.
