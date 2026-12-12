@@ -1,12 +1,15 @@
 ---
 id: 06-template
-status: pending
+status: done
 depends_on: []
 touches:
   - plans/agent-engineering/records/template.tsv
 lane: none
 agent: operator
 gate: python3 scripts/check_records.py plans/agent-engineering/records/template.tsv --min-rows 1 --columns repo,revision,pr,rules_sha256,skill_sha256,verified_on --require repo=dullroar/repo-template --match 'revision=[0-9a-f]{40}' --match 'pr=https://github\.com/dullroar/repo-template/pull/[0-9]+' --match 'rules_sha256=[0-9a-f]{64}' --match 'skill_sha256=[0-9a-f]{64}' --match 'verified_on=[0-9]{4}-[0-9]{2}-[0-9]{2}'
+claimed_by: operator
+claimed_at: "2026-12-12T16:00:58Z"
+evidence: gate passed 2026-12-12 (operator step, driver-verified)
 ---
 
 # Verify the published template child
