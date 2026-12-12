@@ -96,3 +96,7 @@ python3 tests/test_runbook.py   # runs the examples of the orchestrator guide
 ## License
 
 MIT.
+
+## Acknowledgement
+
+Some ideas here were taken from [Ponytail](https://github.com/DietrichGebert/ponytail) with great gratitude.
