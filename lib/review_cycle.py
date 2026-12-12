@@ -72,7 +72,7 @@ def replay(events):
             charged = sum((money(r["usage"]) if r.get("usage") is not None else money(r["bound"]) for r in rounds), Decimal(0))
             require(charged + bound <= money(state["config"]["budget"]), "cost envelope exhausted")
             if current and current.get("packet") is not None:
-                require(all(f["id"] in state["decisions"] for f in current["packet"]["findings"]), "prior findings need decisions")
+                require(all(f["severity"] == "improvement" or f["id"] in state["decisions"] for f in current["packet"]["findings"]), "prior findings need decisions")
             if current:
                 for fid, decision in state["decisions"].items():
                     resolution = state["resolved"].get(fid, {})
@@ -167,9 +167,13 @@ def outcome(state, base, head):
     if any(r["usage"] is None and money(r["bound"]) > 0 for r in rounds):
         return "unknown_cost", "reconcile usage"
     packet = current["packet"]
-    if any(packet["checks"][k] != "pass" for k in current["required_checks"]):
-        return "failed_gate", "run and pass required checks on the candidate"
-    if any(f["id"] not in state["decisions"] for f in packet["findings"]):
+    failed = [k for k in current["required_checks"] if packet["checks"][k] != "pass"]
+    if failed:
+        detail = ", ".join(f"{k} ({packet['checks'][k]})" for k in failed)
+        if len(rounds) >= state["config"]["round_limit"]:
+            return "failed_gate", f"escalate failed required checks; round limit exhausted: {detail}"
+        return "failed_gate", f"resolve findings and checks, then reserve a new review: {detail}"
+    if any(f["severity"] != "improvement" and f["id"] not in state["decisions"] for f in packet["findings"]):
         return "missing_decision", "decide each finding"
     unresolved = [fid for fid, d in state["decisions"].items() if d["severity"] in ("critical", "major") and (d["decision"] == "defer" or (d["decision"] == "accept" and (state["resolved"].get(fid, {}).get("base"), state["resolved"].get(fid, {}).get("head")) != (base, head)))]
     if unresolved:
@@ -215,40 +219,48 @@ def main():
         return 1
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
 def run(args, path):
-        if args.command == "init":
-            require(not path.exists(), "record already exists")
-            events = []
-        else:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            require(isinstance(data, dict) and set(data) == {"version", "events"} and data["version"] == 1, "invalid record")
-            events = data["events"]
-            replay(events)
-        if args.command == "status":
-            state = replay(events)
-            result, action = outcome(state, args.base, args.head)
-            print(json.dumps({"outcome": result, "next_action": action, "prior_decisions": state["decisions"]}, sort_keys=True))
-            return 0 if result == "ready" else 2
-        require(args.input is not None, "--input required")
-        event = json.loads(Path(args.input).read_text(encoding="utf-8"))
-        require(isinstance(event, dict) and "type" not in event, "input must be an event object without type")
-        event["type"] = args.command
-        candidate = copy.deepcopy(events) + [event]
-        replay(candidate)
-        # Replace only after validation and a complete write in the same directory.
-        fd, temp = tempfile.mkstemp(prefix=".review-cycle-", dir=path.parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump({"version": 1, "events": candidate}, stream, indent=2, sort_keys=True)
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temp, path)
-        finally:
-            if os.path.exists(temp):
-                os.unlink(temp)
-        print(json.dumps({"outcome": "recorded", "event": args.command}))
-        return 0
+    if args.command == "init":
+        require(not path.exists(), "record already exists")
+        events = []
+    else:
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+        require(isinstance(data, dict) and set(data) == {"version", "events"} and type(data["version"]) is int and data["version"] == 1, "invalid record")
+        events = data["events"]
+        replay(events)
+    if args.command == "status":
+        state = replay(events)
+        result, action = outcome(state, args.base, args.head)
+        print(json.dumps({"outcome": result, "next_action": action, "prior_decisions": state["decisions"]}, sort_keys=True))
+        return 0 if result == "ready" else 2
+    require(args.input is not None, "--input required")
+    event = json.loads(Path(args.input).read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    require(isinstance(event, dict) and "type" not in event, "input must be an event object without type")
+    event["type"] = args.command
+    candidate = copy.deepcopy(events) + [event]
+    replay(candidate)
+    # Replace only after validation and a complete write in the same directory.
+    fd, temp = tempfile.mkstemp(prefix=".review-cycle-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump({"version": 1, "events": candidate}, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+    print(json.dumps({"outcome": "recorded", "event": args.command}))
+    return 0
 
 
 if __name__ == "__main__":

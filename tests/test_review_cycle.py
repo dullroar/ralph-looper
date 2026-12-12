@@ -164,6 +164,45 @@ class Cycle(unittest.TestCase):
         self.reserve("three", A, B, code=1)
         self.assertEqual(self.call("status", base=A, head=B, code=2)["outcome"], "stale")
 
+    def test_optional_improvements_do_not_block(self):
+        self.init()
+        self.reserve()
+        improvement = self.finding()
+        improvement["severity"] = "improvement"
+        self.complete(self.packet(findings=[improvement]))
+        self.assertEqual(self.call("status")["outcome"], "ready")
+        self.reserve("two")
+        self.complete(self.packet(reviewer="reviewer-two"), "two")
+        self.assertEqual(self.call("status")["outcome"], "ready")
+        self.assertEqual(json.loads(self.path.read_text())["events"][2]["packet"]["findings"][0], improvement)
+
+    def test_failed_required_check_next_actions(self):
+        self.init(limit=2)
+        self.reserve()
+        self.complete(self.packet(check="skipped"))
+        first = self.call("status", code=2)
+        self.assertEqual(first["outcome"], "failed_gate")
+        self.assertIn("reserve a new review", first["next_action"])
+        self.assertIn("tests (skipped)", first["next_action"])
+        self.reserve("two")
+        self.complete(self.packet(reviewer="reviewer-two", check="fail"), "two")
+        last = self.call("status", code=2)
+        self.assertEqual(last["outcome"], "failed_gate")
+        self.assertIn("round limit exhausted", last["next_action"])
+        self.assertIn("tests (fail)", last["next_action"])
+
+    def test_reject_duplicate_json_keys_and_boolean_version(self):
+        self.init()
+        self.path.write_text('{"version":true,"events":[]}', encoding="utf-8")
+        self.call("status", code=1)
+        self.path.write_text('{"version":1,"version":1,"events":[]}', encoding="utf-8")
+        self.call("status", code=1)
+        self.path.unlink()
+        self.input.write_text('{"target":"x","target":"y","round_limit":1,"budget":"0"}', encoding="utf-8")
+        result = subprocess.run([sys.executable, str(CLI), "init", str(self.path), "--input", str(self.input)], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("duplicate JSON key", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

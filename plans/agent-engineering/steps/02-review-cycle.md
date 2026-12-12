@@ -46,6 +46,11 @@ valid non-ready state, and 1 for invalid input. Other commands exit 0 after
 an update and 1 when rejected. The operator supplies the exact commit IDs,
 verifies the evidence, and gives prior decisions to the independent reviewer.
 The controller does not verify Git or enforce an executor cost limit itself.
+Findings with severity `improvement` remain in the packet as optional items.
+Their decisions are optional and do not block readiness or a later round.
+For a failed or skipped required check, status names the check. It directs the
+operator to resolve the findings and checks and reserve a new review, or to
+escalate when the round limit is exhausted. A completed packet is immutable.
 Amounts have at most 12 whole digits and six fractional digits. This keeps
 arithmetic exact for the pilot's maximum of three rounds. The record has a
 sibling `.lock` directory during each operation. If a process stops without
@@ -53,4 +58,4 @@ removing it, confirm that no controller process uses the record, then remove
 the empty lock directory before retrying. A lock conflict fails closed.
 
 Verification: `python3 tests/test_review_cycle.py && python3 scripts/check_context.py`
-exited 0 (10 tests). The tests use local fake evidence and do not launch a reviewer.
+exited 0 (13 tests). The tests use local fake evidence and do not launch a reviewer.
