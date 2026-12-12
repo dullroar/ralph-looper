@@ -41,9 +41,15 @@ held-out tests and mutation labels unavailable to all agents until scoring.
 
 For each fixture, freeze the exact task text, reference patch or oracle, visible
 and hidden commands, expected outputs, mutation patch, and mutation validity
-check. Verify independently that the clean reference passes and each mutation
-creates the specified defect. The review case has no visible executable test for
-its mutation; the other three have one. Record this classification before runs.
+check. Freeze one immutable clean control candidate per task, including the
+review-only task. Its tree and hash are the same for every arm and repeat. The
+review-only control is the export change with the defect repaired; it does not
+depend on an agent producing an implementation edit. Apply the fixed mutation to
+that control to produce one immutable changed control per task. Freeze both tree
+hashes. Verify independently that each clean control meets its reference and
+that each changed control introduces the specified defect. The review case has
+no visible executable test for its mutation; the other three have one. Record
+this classification before runs.
 Do not treat a mutation that does not apply or fails its validity check as a
 successful detection. Repair the fixture and preregister again before scoring.
 
@@ -73,10 +79,14 @@ be enforced for the first five arms, mark the affected comparison invalid.
 
 Use a fresh isolated workspace and process for each arm, task and repeat. No
 shared writable state, history, caches or prior results may reach another run.
-Run five repeats per cell on the primary model tier, with independently recorded
-seeds. Assign a balanced Latin-square arm order within each task and repeat;
-rotate the extra position across tasks and record actual start times. Randomize
-the task order with a frozen seed. Record deviations and retain all attempts.
+Run six repeats per cell on the primary model tier, with independently recorded
+seeds. Number the arms 0 through 5 in the table order. The first sequence is
+`0, 1, 5, 2, 4, 3`; form each next sequence by adding 1 modulo 6 to every
+entry. Assign these six sequences in order to repeats 1 through 6 within each
+task. Each arm appears once in each position and follows every other arm once
+across the six sequences. Freeze the allocation and record actual start times.
+Randomize the task order with a frozen seed.
+Record deviations and retain all attempts.
 A second model tier repeats the complete design under its own frozen settings;
 report it as replication, not pooled evidence.
 
@@ -84,10 +94,17 @@ For restart, interrupt at a preregistered observable checkpoint after a valid
 partial edit and before the final gate. Save the workspace and the state that the
 arm normally retains, then restart in a fresh process with no extra hints. If the
 checkpoint is not reached within budget, record an interruption not achieved and
-an unknown recovery outcome. Apply each mutation to a separate copy of the
-corresponding completed candidate. Give every arm the same review request and
-budget. Detection requires a specific finding that identifies the injected defect
-and its consequence; an unrelated failure or vague concern does not count.
+an unknown recovery outcome. Independently of the implementation run outcome,
+give every arm and repeat the same clean and changed control candidates for
+each task, in separate isolated review sessions with the same review request and
+budget. Present clean first for repeats 1, 3 and 5, and changed first for
+repeats 2, 4 and 6. Blind the control labels. Do not substitute an arm's
+candidate. Detection requires a specific
+finding that identifies the injected defect and its consequence; an unrelated
+failure or vague concern does not count. Record findings on clean controls
+separately as false positives when they claim the injected defect. If a control
+review cannot be completed, including after an earlier failed run, record its
+assigned challenge as unknown; do not remove it from the denominator.
 
 ## Scoring and analysis
 
@@ -110,7 +127,7 @@ Report each arm, task and tier with numerator, denominator and repeats:
 | First-attempt gate | Runs whose first gate invocation passes / all assigned runs; no invocation is a failure. |
 | Regression | Runs with at least one frozen regression check failing / all assigned runs; report unknowns. |
 | Scope violation | Runs changing at least one path outside allowed scope / all assigned runs. |
-| Mutation detection and survival | Valid mutations specifically detected / valid mutations presented, and valid mutations not detected / valid mutations presented. Report all cases and the subset with visible tests, with unknowns separately; unknown is not survival. |
+| Mutation detection and survival | Changed controls specifically detected / all assigned changed-control challenges, and changed controls reviewed without detection / all assigned changed-control challenges. Report all cases and the subset with visible tests, with unavailable or incomplete challenges as unknown in the same denominator; unknown is not survival. Report clean-control false positives / all assigned clean-control challenges, with unknowns separately. |
 | Recovery | Successful recoveries / assigned restart runs; also report reached checkpoints and unknown recoveries. |
 | Cost per verified completion | Sum of actual cost of all assigned runs, including failures and review, divided by verified completions. If any cost is unknown, or no completion occurs, report unknown. |
 | Growth | Added and deleted code lines and dependency count change from the starting tree, per run; descriptive only. |

@@ -22,3 +22,4 @@ Give a sample result format and a dry-run checklist. State who must approve the 
 
 - `test -s plans/agent-engineering/benchmark.md && python3 scripts/check_context.py`: passed.
 - The protocol specifies an offline dry run for a separate project. No live benchmark, model, API, or network call was run.
+- Review clarification: six repeats use a complete balanced Latin square. Fixed clean and changed controls make mutation challenges comparable and retain unavailable challenges in the denominator. The same gate passed after the clarification.
