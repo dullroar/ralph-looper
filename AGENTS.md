@@ -22,6 +22,12 @@ Files:
 - `lib/agents.sh`: the command line for each agent. `lib/PROMPT.md`: the prompt for one step.
 - `tests/run.sh`: end-to-end test with a fake agent, including `kill -9` and restart. Run it after any change to the driver.
 
+<!-- BEGIN SHARED IMPLEMENTATION RULE -->
+## Implementation rule
+
+Before planning or changing code, confirm the need and trace the callers and data. Choose a solution in this order: existing repository code, standard library or platform features, installed dependencies, then a small complete implementation. Justify each new dependency, abstraction or option with a current requirement. Remove obsolete code when the contract permits it. Preserve security, accessibility, validation, error handling, correctness and effective tests.
+<!-- END SHARED IMPLEMENTATION RULE -->
+
 ## Standing rules
 
 1. **No private data in tracked files.** Never put PII, secrets, keys, tokens, passwords, personal paths or private host names in a file that Git tracks. This includes memory, plans, docs, logs and examples. Use placeholders. Keep working files outside the repository (see `~/repo-work` below).

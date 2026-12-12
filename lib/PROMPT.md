@@ -8,6 +8,9 @@ Step: {{STEP}}
 3. You are in a Git worktree on its own branch. Work only here. Do not switch branches. Do not push.
 4. Check `git status` and `git log`. If earlier work on this step exists (another agent may have stopped), continue from it. Read "Resume notes" in the step file.
 5. Do only this step. Change only the files in `touches`.
+   Check whether the outcome already works. Trace callers, data and failure paths. Prefer existing repository code, then standard library or platform features, then an installed dependency, then the smallest complete new change. Keep validation, security, accessibility, error handling and protected expectations intact. Add a dependency or abstraction only for a concrete need. Remove obsolete code only when its callers and contract permit it.
+   If evidence shows that scope or acceptance must change, save the evidence in Resume notes and ask the orchestrator to use the existing amendment process. Do not change the gate or scope yourself.
+   When a skipped check matters to verification or risk, record the check, reason, remaining risk and next verification in step evidence or Resume notes. Do not add a separate report for routine success.
 6. Run the `gate` command from the step file. If it fails, find the cause and fix it. Never weaken, skip or delete the gate.
 7. When the gate passes, commit your work. The driver will check the gate again. The driver checks the gate and the scope (`touches`) itself, so a change to the gate, the scope or a file outside `touches` fails the step.
 8. If you cannot finish, write what remains under "Resume notes" in the step file and commit. Then stop.

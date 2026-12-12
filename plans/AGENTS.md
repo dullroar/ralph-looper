@@ -19,7 +19,6 @@ Read the list. Open only the plans whose "Read me when" line matches your task.
 
 <!-- BEGIN GENERATED INDEX -->
 
-* [agent-engineering/plan.md](./agent-engineering/plan.md)
-  Read me when: you want to adopt Ponytail's implementation and review ideas in ralph-looper and repo-template.
+<!-- Nothing to list yet. -->
 
 <!-- END GENERATED INDEX -->

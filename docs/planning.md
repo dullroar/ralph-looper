@@ -4,7 +4,18 @@ Use this guide before you launch a plan, and after you change its step graph. Yo
 
 ## 1. Fill the worksheet
 
-Start with the command that proves the result. Then trace one real example from the source, through the generator and its callers, to the final file. Copy this worksheet into your plan notes. Fill one for each step.
+Start with the requested outcome and the acceptance command that proves it. Check whether the current behavior already meets the outcome. If it does, no implementation change is necessary.
+
+Before you fix the scope and gates, trace a real example through the callers, data, outputs and failure paths. Find the source of derived files and the command that makes each one. Check validation, security, accessibility, error handling and protected expectations along the path. Keep them intact.
+
+Choose the smallest complete change in this order:
+
+1. Use existing repository code when it fits.
+2. Use standard library or platform features when they fit.
+3. Use an installed dependency when it fits.
+4. Write the needed change when those options do not fit.
+
+Remove obsolete code only when its callers and contract permit it. Add a dependency or abstraction only for a concrete need. Record the reason for the choice in the plan. Copy this worksheet into your plan notes. Fill one for each step.
 
 ```text
 Observable result:
@@ -42,6 +53,12 @@ Find why the count exists before you decide. Read the test, its name, the commit
 - **Incidental fixture setup.** The test used two entries because two existed then. The test checks lookup or order, not the number. Put the test file in `touches`. In the step file, say that the setup may change and name the behavior that must hold: for example, "each earlier key returns the same route".
 
 If you cannot tell which it is, treat it as an invariant and ask.
+
+### Evidence and fresh handoffs
+
+Use step evidence and Resume notes for checks that were skipped when the omission matters to verification or risk. Record the check, reason, remaining risk and next verification. Do not add a separate report for routine success. The driver's gate result remains authoritative.
+
+When delegation is approved, give the new session a handoff with the exact revision, task, source rules, scope, checks and permitted tools. Ask it to confirm the revision and rule sources before work. If the host cannot supply this handoff, use a direct fresh session with the same handoff or record the gap in the evidence. The handoff does not grant new authority.
 
 ## 2. Use the example plan
 

@@ -157,6 +157,25 @@ class BashDriver(unittest.TestCase):
         self.assert_amended(out, "gate", base, head)
         self.assert_kept(head)
 
+    def test_gate_mutation_with_base_record_blocks_then_clean_resumes(self) -> None:
+        self.start("01-a")
+        head = self.retain()
+        base = self.base_of("01-a")
+        self.step("01-a", self.plan_wt, gate="test -s 01-a.out")
+        self.amend("change gate")
+        rc, out = self.run_loop()
+        self.assertEqual((rc, self.calls()), (11, []), out)
+        self.assert_amended(out, "gate", base, head)
+        self.assert_kept(head)
+
+        self.step("01-a", self.plan_wt)
+        self.amend("restore gate")
+        rc, out = self.run_loop()
+        self.assertEqual((rc, self.calls()), (0, ["01-a"]), out)
+        self.assertIn("resuming step 01-a", out)
+        self.assertNotIn("AMENDED STEP", out)
+        self.assertEqual(self.status_of("01-a"), "done")
+
     def test_new_unsatisfied_dependency(self) -> None:
         self.start("01-a", "02-b")
         head = self.retain()

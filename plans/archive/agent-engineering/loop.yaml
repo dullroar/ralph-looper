@@ -1,0 +1,6 @@
+jobs: 2
+gate_shell: bash
+gate_timeout_minutes: 30
+
+codex_model_standard: gpt-6.1-terra
+codex_effort_standard: high
