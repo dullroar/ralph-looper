@@ -16,6 +16,8 @@ The skill has two real copies: `.agents/skills/prit/SKILL.md` (Codex) and `.clau
 
 ## Steps
 
+The operator can run the [optional local review and repair cycle](orchestration.md#optional-fresh-review-and-gated-repair). For review after PR creation, run the open and merge steps separately. Review does not authorize a merge.
+
 | Step | Script | What it does |
 | --- | --- | --- |
 | 1 | `scripts/prit-01-check.sh` | Shows branch, work tree, upstream and uncommitted files. Changes nothing. Exit 3 means the tree is dirty. |
