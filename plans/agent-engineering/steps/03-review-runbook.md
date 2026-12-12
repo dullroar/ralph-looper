@@ -1,6 +1,6 @@
 ---
 id: 03-review-runbook
-status: pending
+status: done
 depends_on: [01-planner-worker, 02-review-cycle]
 touches:
   - docs/orchestration.md
@@ -8,6 +8,9 @@ touches:
   - tests/test_runbook.py
 lane: none
 gate: python3 tests/test_runbook.py && python3 tests/test_review_cycle.py && python3 scripts/check_context.py
+claimed_by: codex gpt-6.1-terra
+claimed_at: "2026-12-12T16:00:39Z"
+evidence: gate passed 2026-12-12 (driver-verified)
 ---
 
 # Show a fresh review and a scoped repair
