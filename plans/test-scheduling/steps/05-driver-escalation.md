@@ -45,4 +45,11 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+- Failing command: `command -v pwsh` (not found; the Bash tool also denied it, and no `pwsh` file exists in `/usr/bin`, `/opt` or `/usr/local`)
+- Working revision: `f08f1f5`
+- Observed phase: setup
+- Saved work: none. No driver code changed. I read the step file, plan and design only.
+- Missing permission or path: `pwsh` (PowerShell 7) on this host. Also, Bash allowed only some simple commands (`git status`, `wc`) and denied `command -v`, `ls` and `git log`.
+- Next verification: install PowerShell 7 on the host, then run `command -v pwsh && bash tests/run-pwsh.sh`.
+
+Why I stopped: the gate needs `pwsh` and the plan says it was missing on 2026-12-14. This step must change `ralph-looper` and `ralph-looper.ps1` in one commit and keep them equal. I cannot test the PowerShell driver or pass the gate here, so I did not guess at a change that I cannot verify. The Bash tool also blocks the test runs that the gate needs.
