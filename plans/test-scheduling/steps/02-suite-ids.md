@@ -1,6 +1,6 @@
 ---
 id: 02-suite-ids
-status: pending
+status: done
 depends_on: []
 touches:
   - lib/suite_ids.py
@@ -8,9 +8,9 @@ touches:
   - tests/fixtures/suite_ids
 lane: none
 gate: python3 tests/test_suite_ids.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-14T23:02:00Z"
+evidence: gate passed 2026-12-14 (driver-verified)
 ---
 
 # Read test IDs from three report formats and compare them exactly

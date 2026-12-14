@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.WidgetTest" tests="3" errors="1" skipped="0" failures="0">
+  <testcase name="renders" classname="com.example.WidgetTest" time="0.010"/>
+  <testcase name="parses[0]" classname="com.example.WidgetTest" time="0.002"/>
+  <testcase name="crashes" classname="com.example.WidgetTest" time="0.003">
+    <error message="boom" type="java.lang.IllegalStateException">trace</error>
+  </testcase>
+</testsuite>
