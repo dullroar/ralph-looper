@@ -1,6 +1,6 @@
 ---
 id: 02b-suite-summary
-status: pending
+status: done
 depends_on: [02-suite-ids]
 touches:
   - lib/suite_ids.py
@@ -9,9 +9,9 @@ touches:
   - docs/test-levels.md
 lane: none
 gate: python3 tests/test_suite_ids.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: "Gate passed: python3 tests/test_suite_ids.py (32 tests OK) and python3 scripts/check_context.py (all ok). Real fixtures from python3 -m unittest -v with stderr merged: unittest-verbose-logs.txt (Ran 9, parser finds 7, exit 2), unittest-verbose-cut.txt (no summary, exit 2), unittest-verbose-clean.txt (control, exit 0). Each failure case has a control in tests. Skipped: bash tests/run.sh, not needed (drivers unchanged)."
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-14T23:38:53Z"
+evidence: gate passed 2026-12-14 (driver-verified)
 ---
 
 # Check a verbose unittest inventory against the summary of the suite
