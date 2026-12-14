@@ -45,7 +45,7 @@ Step 16 assigns each remaining target to one row from the audit facts. The assig
 | --- | --- | --- |
 | Long suite | The full suite takes longer than the threshold. The pilot sets the threshold. The start value is 120 seconds. | Declare regression and full. Add `escalate` rules from the audit. Record the plan-template text about focused gates. |
 | Short suite | The full suite takes less than the threshold. | Declare full only. Gates stay as they are. The driver runs acceptance and records evidence. |
-| Docker suite | The tests run through `scripts/test_docker.sh`. | As the pilot. Full is exclusive. |
+| Docker suite | The tests run through `scripts/test_docker.sh`. | As the pilot. Full is exclusive. If the IDs come from `unittest-verbose`, the audit checks them against the summary of the suite. Where logs split the report, the child writes the runner report to its own stream; a target with a clean report keeps its command. |
 | Book or content | The gate is a build check or an exercise inventory. | Declare full from the existing release checks. No regression level. |
 | No executable suite | Only the plan checker and the context checks run. | Declare full with those commands, or record "not applicable" with the reason. |
 | No hosted tests | The audit finds tests that hosted CI does not run. | Declare full. Record the gap in the coverage record. Do not add a CI job without the owner decision of step 17. |

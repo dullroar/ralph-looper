@@ -28,10 +28,11 @@ The measured cost is mostly in two repositories that the owner deferred. Most ot
 | --- | --- | --- |
 | [01-levels](steps/01-levels.md) | The declaration format, its validator and the owed-level decision | None |
 | [02-suite-ids](steps/02-suite-ids.md) | Test IDs from three report formats, and an exact comparison | None |
+| [02b-suite-summary](steps/02b-suite-summary.md) | A verbose unittest inventory must match the summary of the suite (added during the run) | 02 |
 | [03-evidence](steps/03-evidence.md) | Evidence records and the freshness verdict | None |
 | [03b-early-stop](steps/03b-early-stop.md) | The driver stops a retry that cannot help and tells the orchestrator | 03 |
 | [04-driver-evidence](steps/04-driver-evidence.md) | Both drivers record each gate and report evidence status | 03, 03b |
-| [05-driver-escalation](steps/05-driver-escalation.md) | The owed level runs before the merge; `test_level` is a protected key | 01, 02, 04 |
+| [05-driver-escalation](steps/05-driver-escalation.md) | The owed level runs before the merge; `test_level` is a protected key | 01, 02, 02b, 04 |
 | [06-driver-checkpoints](steps/06-driver-checkpoints.md) | Regression checkpoints, acceptance on the frozen plan head, `--check`, exit 13 | 05 |
 | [07-exclusive](steps/07-exclusive.md) | Exclusive checks, load records and the refusal of a timed suite in a parallel gate | 06 |
 | [08-contracts](steps/08-contracts.md) | Owed and discharged checks for cross-repository contracts; fan-out requires fresh acceptance | 07 |

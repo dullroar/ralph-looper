@@ -133,6 +133,8 @@ A record is fresh for a candidate only if all of these are true:
 - an ID that occurs more than one time in AFTER and did not in BEFORE;
 - an ID that passed in BEFORE and is skipped in AFTER.
 
+For `unittest-verbose`, `collect` also checks the parsed rows against the summary that `unittest` prints at the end (`Ran N tests`, then `OK` or `FAILED (...)`). A missing summary, a different test count or a different status count is a fault (exit 2): the report is not used as evidence. A suite that writes logs to the same stream as the runner can split a test ID from its result. Such a target writes the `TextTestRunner` report to its own stream and prints it after the suite. The discovery, the exit status, the outer command and the hosted gate stay the same.
+
 A reviewed file `plans/<plan>/retired-tests.tsv` (columns `id`, `owner_id`, `reason`) can explain a removed ID by the retained test that owns the assertion. The file is on the plan branch and no step of the plan may have it in `touches`, unless the owner approved that step. New IDs are reported and do not fail.
 
 For a rule with `compare_ids = true`, the driver also records the duration of each command on the base tree and on the step tree. It uses a fresh record of the base tree when one exists.

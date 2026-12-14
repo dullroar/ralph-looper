@@ -22,7 +22,7 @@ Write the seed of the pilot child in `seeds/pilot/` and the wave manifest `waves
 
 Write the tools in `pilot/`, with the Python standard library only:
 
-- `audit.py`: record the base commit, the Python version, the CI commands, the duration of three full runs and their test IDs. Fail if the three ID lists differ.
+- `audit.py`: record the base commit, the Python version, the CI commands, the duration of three full runs and their test IDs. Fail if the three ID lists differ, or if `lib/suite_ids.py collect` refuses a report because it does not match the summary of the suite. If the pilot's report is split by logs, record that, and make the Declare step of the child write the runner report to its own stream with the same discovery and exit status.
 - `measure.py`: run the fixture plan in scratch clones with a fake agent, three repeats for each arm: the full command in each gate, and the new schedule. Record the count of runs of each level, the wall time of each repeat and the median. The fixture plan has six script steps that change real files of the target in a reversible way. One step changes a shared fixture.
 - `probe.py`: inject the two faults of criterion 4 in a scratch clone and start two exclusive checks at the same time. Record where each fault was caught and the lock waits.
 - Each tool writes a TSV or Markdown record that the child gate reads. No tool writes outside the scratch directory and the record file. No tool needs a credential.

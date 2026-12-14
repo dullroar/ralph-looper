@@ -1,7 +1,7 @@
 ---
 id: 05-driver-escalation
 status: pending
-depends_on: [01-levels, 02-suite-ids, 04-driver-evidence]
+depends_on: [01-levels, 02-suite-ids, 02b-suite-summary, 04-driver-evidence]
 touches:
   - ralph-looper
   - ralph-looper.ps1
