@@ -1,0 +1,4 @@
+test_other (__main__.Sample.test_other) ... ok
+test_pass (__main__.Sample.test_pass) ... ok
+test_skip (__main__.Sample.test_skip) ... skipped 'not ready'
+test_sub (__main__.Sample.test_sub) ... ok

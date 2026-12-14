@@ -52,12 +52,14 @@ class CollectTests(Base):
         self.assertIn("total=6 pass=2 fail=2 error=1 skip=1 duplicates=0 sha256=", summary)
 
     def test_unittest_old_format(self):
-        log = self.write("old.log", "test_a (pkg.Case) ... ok\ntest_b (pkg.Case) ... skipped 'x'\n")
+        log = self.write("old.log", "test_a (pkg.Case) ... ok\ntest_b (pkg.Case) ... skipped 'x'\n"
+                                    "\n" + "-" * 70 + "\nRan 2 tests in 0.001s\n\nOK (skipped=1)\n")
         out, _ = self.collect("unittest-verbose", log)
         self.assertEqual(out.read_text(encoding="utf-8"), "pass\tpkg.Case.test_a\nskip\tpkg.Case.test_b\n")
 
     def test_unittest_unfinished_test_is_error(self):
-        log = self.write("cut.log", "test_a (pkg.Case.test_a) ... ok\ntest_b (pkg.Case.test_b) ... \n")
+        log = self.write("cut.log", "test_a (pkg.Case.test_a) ... ok\ntest_b (pkg.Case.test_b) ... \n"
+                                    "\nRan 2 tests in 0.001s\n\nFAILED (errors=1)\n")
         out, _ = self.collect("unittest-verbose", log)
         self.assertIn("error\tpkg.Case.test_b", out.read_text(encoding="utf-8"))
 
@@ -116,6 +118,76 @@ class CollectTests(Base):
         # Clean control: a good report of each format exits 0.
         self.assertEqual(run("collect", "unittest-verbose", FIX / "unittest-verbose.txt")[0], 0)
         self.assertEqual(run("collect", "junit", FIX / "junit" / "pytest.xml")[0], 0)
+        self.assertEqual(run("collect", "lines", FIX / "sample.lines")[0], 0)
+
+
+PREFIX = "inventory does not match the suite summary:"
+
+
+class SummaryTests(Base):
+    """The inventory of a verbose unittest report must match the summary of the suite."""
+
+    def fail_case(self, source):
+        out = self.tmp / "never.tsv"
+        code, stdout, stderr = run("collect", "unittest-verbose", source, "--out", out)
+        self.assertEqual(code, 2, stderr)
+        self.assertEqual(stdout, "")
+        self.assertEqual(len(stderr.strip().splitlines()), 1, stderr)
+        self.assertTrue(stderr.startswith(PREFIX), stderr)
+        self.assertFalse(out.exists(), "no list file on a mismatch")
+        return stderr
+
+    def test_clean_control_passes(self):
+        out, summary = self.collect("unittest-verbose", FIX / "unittest-verbose-clean.txt")
+        self.assertIn("total=4 pass=3 fail=0 error=0 skip=1", summary)
+        self.assertEqual(out.read_text(encoding="utf-8").count("\n"), 4)
+
+    def test_real_run_with_all_statuses_and_subtests_matches(self):
+        # Control for the log case: the same real run, with the log text removed.
+        text = (FIX / "unittest-verbose-logs.txt").read_text(encoding="utf-8")
+        text = text.replace("application log line before the result\n", "")
+        text = text.replace("WARNING:app:worker started\n", "")
+        self.assertNotIn("application log", text)
+        out, summary = self.collect("unittest-verbose", self.write("nolog.txt", text))
+        # 9 tests; test_sub is one test and two failing subtest rows.
+        self.assertIn("total=10 pass=4 fail=4 error=1 skip=1", summary)
+        self.assertIn("fail\t__main__.Sample.test_sub (i=2)", out.read_text(encoding="utf-8"))
+
+    def test_log_lines_between_id_and_result_are_detected(self):
+        stderr = self.fail_case(FIX / "unittest-verbose-logs.txt")
+        self.assertIn("tests parsed 7, summary 9", stderr)
+
+    def test_log_line_that_turns_a_result_into_an_error_is_detected(self):
+        text = (FIX / "unittest-verbose-clean.txt").read_text(encoding="utf-8")
+        self.collect("unittest-verbose", self.write("ok.txt", text))  # control
+        bad = text.replace("test_pass (__main__.Sample.test_pass) ... ok\n",
+                           "test_pass (__main__.Sample.test_pass) ... \nlog line\nok\n")
+        stderr = self.fail_case(self.write("bad.txt", bad))
+        self.assertIn("errors parsed 1, summary 0", stderr)
+
+    def test_missing_summary_is_detected(self):
+        stderr = self.fail_case(FIX / "unittest-verbose-cut.txt")
+        self.assertIn("Ran N tests", stderr)
+
+    def test_two_summaries_are_detected(self):
+        text = (FIX / "unittest-verbose-clean.txt").read_text(encoding="utf-8")
+        stderr = self.fail_case(self.write("two.txt", text + text))
+        self.assertIn("2 `Ran N tests`", stderr)
+
+    def test_summary_without_verdict_is_detected(self):
+        text = (FIX / "unittest-verbose-clean.txt").read_text(encoding="utf-8")
+        self.fail_case(self.write("noverdict.txt", text.replace("OK (skipped=1)\n", "")))
+
+    def test_each_count_is_checked(self):
+        text = (FIX / "unittest-verbose-clean.txt").read_text(encoding="utf-8")
+        for old, new, word in (("OK (skipped=1)", "OK", "skipped parsed 1, summary 0"),
+                               ("OK (skipped=1)", "FAILED (failures=1, skipped=1)", "failures parsed 0, summary 1"),
+                               ("Ran 4 tests", "Ran 5 tests", "tests parsed 4, summary 5")):
+            with self.subTest(word=word):
+                self.assertIn(word, self.fail_case(self.write("count.txt", text.replace(old, new))))
+
+    def test_junit_and_lines_do_not_read_a_summary(self):
+        self.assertEqual(run("collect", "junit", FIX / "junit" / "*.xml")[0], 0)
         self.assertEqual(run("collect", "lines", FIX / "sample.lines")[0], 0)
 
 
