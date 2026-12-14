@@ -394,4 +394,44 @@ with tempfile.TemporaryDirectory() as d:
                                         {"attempt": 2, "launches": 1, "merges": 0}],
           f"old ledger attempts wrong: {old['attempts_by_number']}")
 
+# ---- gate time: the gate line and the outcome line can have gate_ms; old lines stay valid ----
+with tempfile.TemporaryDirectory() as d:
+    one = pathlib.Path(d) / "plan-a" / "ledger.jsonl"
+    one.parent.mkdir()
+    record(one, "--record-gate", "pass", "--step", "01-a", "--route", "claude", "--attempt", "1", "--gate-ms", "1500")
+    check(json.loads(one.read_text().splitlines()[-1])["gate_ms"] == 1500, "the gate line has no gate_ms")
+    record(one, "--record-gate", "pass", "--step", "01-b", "--route", "claude", "--attempt", "1")
+    check("gate_ms" not in json.loads(one.read_text().splitlines()[-1]), "a gate line without a time has no key")
+    record(one, "--record", "outcome", "--step", "01-a", "--route", "claude", "--attempt", "1", "--gate", "pass",
+           "--gate-ms", "1500", "--disposition", "merged", "--stage", "merge")
+    check(json.loads(one.read_text().splitlines()[-1])["gate_ms"] == 1500, "the outcome line has no gate_ms")
+    # a record with a gate time on both lines counts once; the median and the total are in seconds
+    data = early(
+        one,
+        run_line("01-a", "claude", 1, attempt_id="a1"),
+        json.dumps({"kind": "gate", "step": "01-a", "route": "claude", "attempt": 1, "gate": "pass", "gate_ms": 1500,
+                    "attempt_id": "a1"}),
+        json.dumps({"kind": "outcome", "step": "01-a", "route": "claude", "attempt": 1, "attempt_id": "a1",
+                    "launched": True, "gate": "pass", "gate_ms": 1500, "disposition": "merged", "stage": "merge"}),
+        run_line("02-b", "claude", 1, attempt_id="b1"),
+        json.dumps({"kind": "outcome", "step": "02-b", "route": "claude", "attempt": 1, "attempt_id": "b1",
+                    "launched": True, "gate": "fail", "gate_ms": 2500, "disposition": "failed", "stage": "gate"}),
+        run_line("03-c", "claude", 1),   # an old line: no gate time
+        gate_line("03-c", "claude", 1, "pass"),
+    )
+    row = data["rows"][0]
+    check(row["gate_runs_timed"] == 2 and row["gate_seconds_total"] == 4.0 and row["gate_seconds_median"] == 2.0,
+          f"gate time wrong: {row}")
+    for form in ("md", "tsv"):
+        r = run("--ledger", str(one), "--format", form)
+        first = r.stdout.split("\n\n")[0]
+        check("gate_seconds_total" in first and "gate_seconds_median" in first, f"{form}: no gate time column")
+        check("4.0" in first and "2.0" in first, f"{form}: gate time not printed")
+    # a ledger without any gate time prints n/a, not a number
+    none = early(one, run_line("01-a", "claude", 1), gate_line("01-a", "claude", 1, "pass"))
+    check(none["rows"][0]["gate_seconds_total"] is None and none["rows"][0]["gate_runs_timed"] == 0,
+          f"old ledger must have no gate time: {none['rows'][0]}")
+    r = run("--ledger", str(one), "--format", "tsv")
+    check("n/a" in r.stdout.split("\n\n")[0].splitlines()[1], "an old ledger must print n/a for the gate time")
+
 print("PASS")
