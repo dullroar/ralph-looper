@@ -39,7 +39,7 @@ class Base(unittest.TestCase):
 
 class CollectTests(Base):
     def test_unittest_verbose(self):
-        out, summary = self.collect("unittest-verbose", FIX / "unittest-verbose.log")
+        out, summary = self.collect("unittest-verbose", FIX / "unittest-verbose.txt")
         rows = out.read_text(encoding="utf-8").splitlines()
         self.assertEqual(rows, [
             "pass\tsample_mod.Sample.test_doc",
@@ -114,7 +114,7 @@ class CollectTests(Base):
                 self.assertEqual(code, 2)
                 self.assertIn("error:", stderr)
         # Clean control: a good report of each format exits 0.
-        self.assertEqual(run("collect", "unittest-verbose", FIX / "unittest-verbose.log")[0], 0)
+        self.assertEqual(run("collect", "unittest-verbose", FIX / "unittest-verbose.txt")[0], 0)
         self.assertEqual(run("collect", "junit", FIX / "junit" / "pytest.xml")[0], 0)
         self.assertEqual(run("collect", "lines", FIX / "sample.lines")[0], 0)
 
@@ -196,7 +196,7 @@ class CompareTests(Base):
         self.assertEqual(code, 2)
 
     def test_end_to_end_with_real_log(self):
-        before, _ = self.collect("unittest-verbose", FIX / "unittest-verbose.log", "before.tsv")
+        before, _ = self.collect("unittest-verbose", FIX / "unittest-verbose.txt", "before.tsv")
         self.assertEqual(run("compare", before, before)[0], 0)
         text = before.read_text(encoding="utf-8").replace("pass\tsample_mod.Sample.test_pass",
                                                           "skip\tsample_mod.Sample.test_pass")
