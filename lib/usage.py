@@ -27,6 +27,11 @@ Attempt records (a launch line has no `kind`; these lines have one):
 - `worker_exit` is the exit code of the model or script command. `gate_exit` is the exit code of the gate.
   A fact that the driver did not see is null. The records have no logs, prompts, file contents or paths.
 The mode --record prints the attempt identity. It makes one if --attempt-id is empty.
+--gate-ms N (with --record-gate or --record outcome) adds `gate_ms`, the duration of the gate. Old lines have none.
+       usage.py --record-evidence --record-gate pass|fail --work DIR --step ID --plan P --tree T --tree-after T
+                [--committed-tree T --step-file REL] --gate-text TEXT --gate-exit N --gate-timeout true|false
+                --gate-ms N --peers ID,ID --cwd DIR [--spec-commit SHA] [--route R] [--attempt N] [--attempt-id ID]
+The mode --record-evidence writes one record (kind gate, level focused) to evidence.jsonl in DIR. See lib/evidence.py.
 
 Prints the usage block (never the prompt) to stdout. The last line is `outcome: recorded|limit`.
 Cost: claude gives USD. copilot gives AI credits (USD is an estimate). codex gives tokens only.
@@ -74,11 +79,64 @@ def git(cwd: str, *a: str) -> str:
         return ""
 
 
+def tree_paths(cwd: str, old: str, new: str) -> list[str]:
+    """Paths that differ between two trees."""
+    return [p for p in git(cwd, "diff", "--name-only", "--no-renames", old, new).splitlines() if p]
+
+
+def record_evidence(a: argparse.Namespace) -> int:
+    """Write one evidence record of kind gate and level focused (lib/evidence.py has the format).
+
+    `exact` is false if the tree changed while the gate ran (--tree-after differs from --tree), if a tree is
+    unknown, or if the committed tree (--committed-tree) differs from the checked tree in more than the step file."""
+    import hashlib
+    import platform
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import evidence
+
+    paths: list[str] = []
+    exact = bool(a.tree) and bool(a.tree_after) and a.tree == a.tree_after
+    if a.tree and a.tree_after and a.tree != a.tree_after:
+        paths += tree_paths(a.cwd, a.tree, a.tree_after)
+    if a.tree and a.committed_tree:
+        paths += [p for p in tree_paths(a.cwd, a.tree, a.committed_tree) if p != a.step_file]
+    paths = sorted(set(paths))
+    if paths:
+        exact = False
+    timeout = a.gate_timeout == "true"
+    exit_code = a.gate_exit
+    result = "timeout" if timeout else ("pass" if a.record_gate == "pass" else "fail")
+    try:
+        load = round(os.getloadavg()[0], 2)
+    except (AttributeError, OSError):
+        load = None
+    rec: dict = {
+        "kind": "gate", "level": "focused", "plan": a.plan, "step": a.step, "tree": a.tree, "exact": exact,
+        "commit": git(a.cwd, "rev-parse", "HEAD"), "spec_commit": a.spec_commit,
+        "command_digest": hashlib.sha256(a.gate_text.encode("utf-8")).hexdigest(), "result": result,
+        "commands": [{"exit": exit_code, "ms": a.gate_ms, "timeout": timeout}],
+        "conditions": {"peers": [p for p in a.peers.split(",") if p], "load1": load, "exclusive": False,
+                       "platform": f"{platform.system().lower()}-{platform.machine().lower()}"},
+        "route": a.route, "attempt": a.attempt}
+    if a.attempt_id:
+        rec["attempt_id"] = a.attempt_id
+    if paths:
+        rec["paths"] = paths[:50]
+    try:
+        evidence.write_record(a.work, rec)
+    except (evidence.Bad, OSError) as exc:
+        print(f"usage: evidence record not written: {exc}", file=sys.stderr)
+        return 1
+    print("exact" if exact else "inexact " + (",".join(paths[:5]) or "unknown tree"))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--agent", default="")
     ap.add_argument("--out", default="")
-    ap.add_argument("--ledger", required=True)
+    ap.add_argument("--ledger", default="")
     ap.add_argument("--rc", type=int, default=0)
     ap.add_argument("--seconds", type=int, default=0)
     ap.add_argument("--step", default="")
@@ -104,7 +162,24 @@ def main() -> int:
     ap.add_argument("--merged-head", default="")
     ap.add_argument("--elapsed", type=int, default=None)
     ap.add_argument("--reason", default="")
+    ap.add_argument("--gate-ms", type=int, default=None)
+    ap.add_argument("--record-evidence", action="store_true")
+    ap.add_argument("--work", default="")
+    ap.add_argument("--plan", default="")
+    ap.add_argument("--gate-text", default="")
+    ap.add_argument("--tree", default="")
+    ap.add_argument("--tree-after", default="")
+    ap.add_argument("--committed-tree", default="")
+    ap.add_argument("--step-file", default="")
+    ap.add_argument("--spec-commit", default="")
+    ap.add_argument("--peers", default="")
     a = ap.parse_args()
+    if a.record_evidence:
+        if not a.work:
+            ap.error("--work is required with --record-evidence")
+        return record_evidence(a)
+    if not a.ledger:
+        ap.error("--ledger is required")
     if a.record:
         attempt_id = a.attempt_id or uuid.uuid4().hex
         line = {"ts": now(), "kind": a.record, "attempt_id": attempt_id, "step": a.step, "route": a.route,
@@ -119,12 +194,16 @@ def main() -> int:
                 line["merged_head"] = a.merged_head[:12]
             if a.reason:
                 line["reason"] = a.reason
+            if a.gate_ms is not None:
+                line["gate_ms"] = a.gate_ms
         append_line(a.ledger, line)
         print(attempt_id)
         return 0
     if a.record_gate:
         line = {"ts": now(), "kind": "gate", "step": a.step, "route": a.route, "attempt": a.attempt,
                 "gate": a.record_gate}
+        if a.gate_ms is not None:
+            line["gate_ms"] = a.gate_ms
         if a.attempt_id:
             line["attempt_id"] = a.attempt_id
         append_line(a.ledger, line)

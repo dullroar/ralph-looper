@@ -37,6 +37,10 @@ a reopened step does not give a new first launch. A fallback launch is not a fir
   launch. They are not in the launch counts. `operator_merges` counts logical steps. The others count records.
 A rate or ratio with a zero denominator is null in JSON and `n/a` in md and tsv.
 
+Gate time. The gate line and the outcome line can have `gate_ms`, the duration of the driver gate. The first table
+has `gate_seconds_total` and `gate_seconds_median` for each route and model (`n/a` if no line has the field).
+`gate_runs_timed` (JSON) counts the launches with a gate time. Old lines without the field stay valid.
+
 Early stops (lib/retry.py). An outcome record with the disposition `escalated` and a `reason` is a launch that
 ended in a stop of the retries. It is a known outcome without a merge.
 - `escalated` (JSON) and the fourth table: the steps that were escalated, by reason. A step counts one time, with
@@ -59,7 +63,7 @@ EVIDENCE = ("launches", "tracked_launches", "legacy_launches", "incomplete_outco
             "first_merge_known", "first_merges", "merged_steps")
 NOT_LAUNCHED = ("operator_merges", "operator_waits", "unavailable_routes", "setup_failures")
 RUN_COLS = ["route", "model", "steps", "attempts", "first_pass_rate", "seconds_total", "seconds_median",
-            "tokens_in", "tokens_out", "usd"]
+            "gate_seconds_total", "gate_seconds_median", "tokens_in", "tokens_out", "usd"]
 EVIDENCE_COLS = ["route", "model", "launches", "legacy_launches", "incomplete_outcomes", "unconfirmed_outcomes",
                  "unknown_outcomes", "first_launches", "first_gate_passes", "first_gate_observed",
                  "first_gate_pass_rate", "first_merges", "first_merge_known", "first_merge_rate", "merged_steps"]
@@ -134,6 +138,7 @@ def join_attempts(rows: list[dict]) -> tuple[list[dict], list[dict]]:
                         break
             if a is not None:
                 a["gate"] = r.get("gate", "none")
+                a["gate_ms"] = r.get("gate_ms")
         elif not kind:
             if a is None or a["run"] is not None:
                 a = new(r)
@@ -150,6 +155,14 @@ def gate_of(a: dict) -> str:
     return "none"
 
 
+def gate_ms_of(a: dict) -> int | None:
+    """The gate duration in milliseconds: the gate line first, then the outcome line. Old lines have none."""
+    for value in (a.get("gate_ms"), (a["outcome"] or {}).get("gate_ms")):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+    return None
+
+
 def result_of(a: dict) -> str:
     """merged, not-merged, legacy, incomplete or unconfirmed."""
     if a["outcome"] is None:
@@ -161,7 +174,7 @@ def result_of(a: dict) -> str:
 
 
 def new_group() -> dict:
-    return {"steps": set(), "attempts": 0, "first": 0, "first_pass": 0, "secs": [], "tok_in": 0,
+    return {"steps": set(), "attempts": 0, "first": 0, "first_pass": 0, "secs": [], "gate_ms": [], "tok_in": 0,
             "tok_out": 0, "usd": 0.0, "usd_reported": 0, **dict.fromkeys(EVIDENCE, 0)}
 
 
@@ -190,6 +203,8 @@ def summarize(ledgers: list[pathlib.Path], by: str) -> tuple[list[dict], list[di
             source = run or a["start"] or a["outcome"]
             g = groups.setdefault(group_key(source, extra), new_group())
             gate, result, step = gate_of(a), result_of(a), a["step"]
+            if gate_ms_of(a) is not None:
+                g["gate_ms"].append(gate_ms_of(a))
             if run is not None:
                 g["steps"].add((str(ledger), step))
                 g["attempts"] += 1
@@ -246,6 +261,9 @@ def summarize(ledgers: list[pathlib.Path], by: str) -> tuple[list[dict], list[di
             "attempts": g["attempts"], "first_attempts_with_gate": g["first"],
             "first_pass_rate": rate(g["first_pass"], g["first"]),
             "seconds_total": sum(g["secs"]), "seconds_median": statistics.median(g["secs"]) if g["secs"] else 0,
+            "gate_runs_timed": len(g["gate_ms"]),
+            "gate_seconds_total": round(sum(g["gate_ms"]) / 1000, 1) if g["gate_ms"] else None,
+            "gate_seconds_median": round(statistics.median(g["gate_ms"]) / 1000, 1) if g["gate_ms"] else None,
             "tokens_in": g["tok_in"], "tokens_out": g["tok_out"],
             "usd": round(g["usd"], 4) if g["usd_reported"] else None, **evidence(g)})
     sums = [{**({by: extra} if by else {}), **evidence(t),

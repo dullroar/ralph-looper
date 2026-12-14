@@ -7,6 +7,7 @@
 #        ./ralph-looper.ps1 -Capabilities   (print the supported features, one a line)
 #        ./ralph-looper.ps1 -Repo PATH -Plan NAME -Reconcile STEP -PlanHead SHA -Reason TEXT [-VerifyOnly]
 #        ./ralph-looper.ps1 -Repo PATH -Plan NAME -ReconcileStatus STEP   (read-only)
+#        ./ralph-looper.ps1 -Repo PATH -Plan NAME -Evidence   (read-only: the evidence status of the plan head)
 #
 # A step can name its executor in front matter: `agent:` (claude, codex, copilot, local, script,
 # operator), `fallback:` and `run:` (for script steps). See docs/routing.md. The driver reads
@@ -31,6 +32,9 @@
 # Exit codes of -Reconcile: 0 done, 2 bad arguments, 3 a loop runs, 11 refused or a check failed.
 # After a failed attempt, lib/retry.py decides if a retry can help. If not, the driver blocks the step at once,
 # records the disposition `escalated` with a reason, and prints `NEEDS ORCHESTRATOR: <step>: <reason>`.
+# Each driver gate writes one evidence record (level focused) to evidence.jsonl in the work directory, and
+# the gate time to the usage ledger. The step evidence names the checked tree. See lib/evidence.py.
+# -Evidence prints the report of `lib/evidence.py status` for the plan head. It starts no worker and runs no gate.
 # Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked (also an amended or held step),
 #             12 waiting for operator, 75 usage limit (handoff).
 #Requires -Version 7.0
@@ -44,7 +48,8 @@ param(
     [int]$MaxIterations = 1000,
     [switch]$Status, [switch]$Pause, [switch]$Resume, [switch]$Capabilities,
     [string]$Reconcile = '', [string]$PlanHead = '', [string]$Reason = '', [switch]$VerifyOnly,
-    [string]$ReconcileStatus = '',
+    [string]$ReconcileStatus = '', [switch]$Evidence,
+    [string]$Peers = '',    # internal: the other steps of the batch, separated by commas
     [string]$Worker = '',   # internal: run one step in this process
     [string]$Checked = ''   # internal: the plan commit that passed the preflight
 )
@@ -52,7 +57,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if ($Capabilities) {
-    'step-agent', 'operator-step', 'script-step', 'local-agent', 'gate-from-plan-branch', 'touches-enforced', 'early-stop' | ForEach-Object { Write-Output $_ }
+    'step-agent', 'operator-step', 'script-step', 'local-agent', 'gate-from-plan-branch', 'touches-enforced', 'early-stop', 'evidence-records' | ForEach-Object { Write-Output $_ }
     exit 0
 }
 if (-not $Plan) { Write-Error 'ralph-looper: -Plan is required'; exit 2 }
@@ -63,7 +68,7 @@ $Here = Split-Path -Parent $PSCommandPath
 $Pick = Join-Path $Here 'lib/pick_step.py'
 $Usage = Join-Path $Here 'lib/usage.py'
 $Retry = Join-Path $Here 'lib/retry.py'
-$Evidence = Join-Path $Here 'lib/evidence.py'
+$EvidencePy = Join-Path $Here 'lib/evidence.py'
 $Py = (Get-Command python -ErrorAction SilentlyContinue) ?? (Get-Command python3 -ErrorAction SilentlyContinue)
 if (-not $Py) { Write-Error 'ralph-looper: python not found on PATH'; exit 2 }
 $Py = $Py.Source
@@ -112,6 +117,11 @@ if ($Status) {
     if (Test-Path (Join-Path $Work 'PAUSE')) { Write-Host 'PAUSED' }
     if (Test-Path $Ledger) { Get-Content $Ledger -Tail 3 | ForEach-Object { $_.Substring(0, [Math]::Min(300, $_.Length)) } }
     exit 0
+}
+
+if ($Evidence) {   # read-only: no worker, no gate
+    & $Py -I $EvidencePy status $PWT $Plan $Work
+    exit $LASTEXITCODE
 }
 
 if ($ReconcileStatus) {
@@ -268,7 +278,8 @@ function Remove-StepWorktree([string]$sid) {
 # ---- attempt records. $a holds the facts of one attempt. A fact that is $null stays unknown. ----
 function New-Attempt([string]$sid, [string]$route, [int]$attempts) {
     return @{ Sid = $sid; Route = $route; Number = $attempts + 1; Id = ''; Launched = $false; Clock = [System.Diagnostics.Stopwatch]::StartNew()
-        WorkerExit = $null; WorkerTimeout = $false; Gate = 'none'; GateExit = $null; GateTimeout = $false; ChangedKeys = ''; MergedHead = '' }
+        WorkerExit = $null; WorkerTimeout = $false; Gate = 'none'; GateExit = $null; GateTimeout = $false; ChangedKeys = ''; MergedHead = ''
+        GateMs = $null; GateTree = ''; GateTreeAfter = ''; EvidenceNote = '' }
 }
 # Write the start record. Call it just before a worker starts.
 function Write-Start([hashtable]$a) {
@@ -282,6 +293,7 @@ function Write-Outcome([hashtable]$a, [string]$stage, [string]$disposition, [str
     if ($a.Id) { $list += @('--attempt-id', $a.Id) }
     if ($null -ne $a.WorkerExit) { $list += @('--worker-exit', $a.WorkerExit, '--worker-timeout', "$($a.WorkerTimeout)".ToLowerInvariant()) }
     if ($null -ne $a.GateExit) { $list += @('--gate-exit', $a.GateExit, '--gate-timeout', "$($a.GateTimeout)".ToLowerInvariant()) }
+    if ($null -ne $a.GateMs) { $list += @('--gate-ms', $a.GateMs) }
     if ($a.ChangedKeys) { $list += @('--changed-keys', $a.ChangedKeys) }
     if ($a.MergedHead) { $list += @('--merged-head', $a.MergedHead) }
     if ($reason) { $list += @('--reason', $reason) }
@@ -292,7 +304,11 @@ function Test-Gate([hashtable]$a, [string]$gate, [string]$cwd) {
     $a.Gate = 'fail'
     if (-not $gate) { return $false }
     $log = Join-Path $Work "logs/gate-$($a.Sid).out"
+    $a.GateTree = "$(& $Py -I $EvidencePy tree $cwd 2>$null)".Trim()   # the tree that the gate checks
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $a.GateExit = Invoke-Shell $gate $cwd $log $GateTimeoutMin
+    $a.GateMs = [int64][Math]::Floor($clock.Elapsed.TotalMilliseconds)
+    $a.GateTreeAfter = "$(& $Py -I $EvidencePy tree $cwd 2>$null)".Trim()
     $a.GateTimeout = $script:TimedOut
     # As the bash driver does, keep all gate output in the log that the failure message names.
     [System.IO.File]::AppendAllText($log, [System.IO.File]::ReadAllText("$log.err"))
@@ -301,6 +317,25 @@ function Test-Gate([hashtable]$a, [string]$gate, [string]$cwd) {
     $a.Gate = 'pass'
     return $true
 }
+# Write the evidence record of the gate that just ran (lib/usage.py). Sets EvidenceNote: empty if the record is exact.
+function Write-GateEvidence([hashtable]$a, [string]$result, [string]$gate, [string]$cwd, [string]$startRev, [string]$rel, [string]$committedTree = '') {
+    $a.EvidenceNote = ''
+    if (-not $a.GateTree) { return }   # the gate did not run
+    $peerList = @($Peers -split ',' | Where-Object { $_ -and $_ -ne $a.Sid }) -join ','
+    $list = @('--record-evidence', '--record-gate', $result, '--work', $Work, '--plan', $Plan, '--step', $a.Sid, '--route', $a.Route,
+        '--attempt', $a.Number, '--tree', $a.GateTree, '--gate-text', $gate, '--cwd', $cwd, '--spec-commit', $startRev, '--step-file', $rel)
+    # An empty value is left out: older PowerShell 7 builds drop an empty argument.
+    if ($a.GateTreeAfter) { $list += @('--tree-after', $a.GateTreeAfter) }
+    if ($peerList) { $list += @('--peers', $peerList) }
+    if ($committedTree) { $list += @('--committed-tree', $committedTree) }
+    if ($a.Id) { $list += @('--attempt-id', $a.Id) }
+    if ($null -ne $a.GateExit) { $list += @('--gate-exit', $a.GateExit, '--gate-timeout', "$($a.GateTimeout)".ToLowerInvariant()) }
+    if ($null -ne $a.GateMs) { $list += @('--gate-ms', $a.GateMs) }
+    $out = "$(& $Py -I $Usage @list 2>> (Join-Path $Work 'logs/evidence.err'))".Trim()
+    if ($out -like 'inexact*') { $a.EvidenceNote = $out.Substring(7).Trim() }
+}
+function Get-GateSuffix([hashtable]$a) { if ($a.EvidenceNote) { " EVIDENCE NOT EXACT: $($a.EvidenceNote)" } else { '' } }
+
 # After Merge-Step. Record a merge only if Git shows new work on the plan branch.
 function Write-Merge([hashtable]$a, [string]$head, [string]$startRev) {
     $confirmed = $false
@@ -379,19 +414,22 @@ function Invoke-Operator([string]$sid) {
         Invoke-Pick set $sfile status done
         Invoke-Pick set $sfile claimed_by operator
         Invoke-Pick set $sfile claimed_at (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-        Invoke-Pick set $sfile evidence "gate passed $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')) (operator step, driver-verified)"
+        $atTree = if ($a.GateTree) { " at tree $($a.GateTree.Substring(0, 12))" } else { '' }
+        Invoke-Pick set $sfile evidence "gate passed $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'))$atTree (operator step, driver-verified)"
         git -C $swt add -- $rel; git -C $swt commit -q -m "plan($Plan): $sid done (operator)"
         $head = "$(git -C $swt rev-parse HEAD)".Trim()
+        Write-GateEvidence $a 'pass' $gate $swt $startRev $rel "$(git -C $swt rev-parse 'HEAD^{tree}')".Trim()
         if (Merge-Step $sid $br) {
             Write-Merge $a $head $startRev
             Remove-StepWorktree $sid; Set-Content $res 'done'
-            "result: $sid done (operator gate passed, merged into $Branch)"
+            "result: $sid done (operator gate passed, merged into $Branch)$(Get-GateSuffix $a)"
         } else {
             Write-Outcome $a 'merge' 'failed'
             Remove-StepWorktree $sid; Set-Content $res 'wait'
             "result: $sid MERGE CONFLICT (see logs/merge.err)"
         }
     } else {
+        Write-GateEvidence $a 'fail' $gate $swt $startRev $rel
         Write-Outcome $a 'operator' 'wait'
         Remove-StepWorktree $sid; Set-Content $res 'wait'
         "waiting for operator: $sid (see plans/$Plan/steps/$sid.md)"
@@ -458,7 +496,7 @@ function Invoke-Step([string]$sid) {
     $stamp = Get-Date -Format 'yyyyMMddTHHmmss'
     $out = Join-Path $Work "logs/$sid-$stamp.json"
     $headBefore = (git -C $swt rev-parse HEAD).Trim()
-    $treeBefore = "$(& $Py -I $Evidence tree $swt 2>$null)".Trim()
+    $treeBefore = "$(& $Py -I $EvidencePy tree $swt 2>$null)".Trim()
     $t0 = Get-Date
     if ($exe -eq 'script') {
         # ---- script step: a deterministic command. No model call. ----
@@ -467,7 +505,7 @@ function Invoke-Step([string]$sid) {
         if ($runCmd) { $rc = Invoke-Shell $runCmd $swt $out $StepTimeoutMin; $a.WorkerTimeout = $script:TimedOut }
         else { Set-Content "$out.err" 'script step has no run: command'; $rc = 2 }
         $a.WorkerExit = $rc
-        $treeAfter = "$(& $Py -I $Evidence tree $swt 2>$null)".Trim()
+        $treeAfter = "$(& $Py -I $EvidencePy tree $swt 2>$null)".Trim()
         $secs = [int]((Get-Date) - $t0).TotalSeconds
         Write-ScriptLedger $sid $rc $secs $tier ($attempts + 1) $a.Id
         $buf.Add("--- usage: step=$sid agent=script ---"); $buf.Add("time: ${secs}s  exit_code: $rc"); $buf.Add('cost: usd=0 (no model)')
@@ -482,7 +520,7 @@ function Invoke-Step([string]$sid) {
             $rc = Invoke-Timed $spec2.Exe $spec2.Args $swt $(if ($spec2.Stdin) { $promptText } else { '' }) $out "$out.err" $StepTimeoutMin
         }
         $a.WorkerExit = $rc; $a.WorkerTimeout = $script:TimedOut
-        $treeAfter = "$(& $Py -I $Evidence tree $swt 2>$null)".Trim()
+        $treeAfter = "$(& $Py -I $EvidencePy tree $swt 2>$null)".Trim()
         $secs = [int]((Get-Date) - $t0).TotalSeconds
         $ublock = & $Py -I $Usage --agent $exe --out $out --ledger $Ledger --rc $rc --seconds $secs --step $sid --tier $tier --model $model --effort $effort --route $exe --attempt ($attempts + 1) --head-before $headBefore --cwd $swt --attempt-id "$($a.Id)"
         $buf.Add(($ublock -join "`n"))
@@ -503,7 +541,12 @@ function Invoke-Verify {
     }
     $gate = Get-Field $spec 'gate'
     $gateOk = Test-Gate $a $gate $swt
-    if (-not $VerifyOnly) { & $Py -I $Usage --record-gate $a.Gate --ledger $Ledger --step $sid --route $exe --attempt ($attempts + 1) --attempt-id "$($a.Id)" *> $null }
+    if (-not $gateOk) { Write-GateEvidence $a 'fail' $gate $swt $startRev $rel }
+    if (-not $VerifyOnly) {
+        $gl = @('--record-gate', $a.Gate, '--ledger', $Ledger, '--step', $sid, '--route', $exe, '--attempt', ($attempts + 1), '--attempt-id', "$($a.Id)")
+        if ($null -ne $a.GateMs) { $gl += @('--gate-ms', $a.GateMs) }
+        & $Py -I $Usage @gl *> $null
+    }
     if (-not $gateOk) {
         $how = if ($a.GateTimeout) { 'timeout' } elseif ($null -ne $a.GateExit) { "exit $($a.GateExit)" } else { 'exit none' }
         Register-Failure 'gate' "$sid gate FAILED (gate $how, worker exit $rc, attempt $($attempts + 1)/$MaxAttempts; see logs/gate-$sid.out)"
@@ -512,6 +555,7 @@ function Invoke-Verify {
     $scopeErr = Join-Path $Work "logs/scope-$sid.out"
     $allowed = @(& $Py -I $Pick scope $swt $startRev $spec $rel 2> $scopeErr)
     if ($LASTEXITCODE -ne 0) {
+        Write-GateEvidence $a 'pass' $gate $swt $startRev $rel
         $bad = @(Get-Content $scopeErr | ForEach-Object { $_ -replace '^outside touches: ', '' }) -join ' '
         Register-Failure 'scope' "$sid changed files outside touches: $bad"
         $buf -join "`n"; return
@@ -519,7 +563,8 @@ function Invoke-Verify {
     Invoke-Pick set $sfile status done
     Invoke-Pick set $sfile claimed_by "$exe $(if ($model) { $model } else { 'cli-default' })"
     Invoke-Pick set $sfile claimed_at (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    Invoke-Pick set $sfile evidence "gate passed $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')) (driver-verified)"
+    $atTree = if ($a.GateTree) { " at tree $($a.GateTree.Substring(0, 12))" } else { '' }
+    Invoke-Pick set $sfile evidence "gate passed $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'))$atTree (driver-verified)"
     $env:GIT_LITERAL_PATHSPECS = '1'
     git -C $swt add -A -- $rel @($allowed | Where-Object { $_ })
     Remove-Item Env:GIT_LITERAL_PATHSPECS
@@ -534,18 +579,20 @@ function Invoke-Verify {
     $guardRc = $LASTEXITCODE
     if ($guardRc -eq 0) { & $Py -I $guard --root $swt --range "$startRev..HEAD" *>> $guardOut; $guardRc = $LASTEXITCODE }
     if ($guardRc -ne 0) {
+        Write-GateEvidence $a 'pass' $gate $swt $startRev $rel
         git -C $swt reset -q --hard $startRev; git -C $swt clean -qfd
         Register-Failure 'secret-guard' "$sid secret guard FAILED (see logs/secret-guard-$sid.out)"
         $buf -join "`n"; return
     }
     git -C $swt commit -q -m "plan($Plan): $sid done"
     $head = "$(git -C $swt rev-parse HEAD)".Trim()
+    Write-GateEvidence $a 'pass' $gate $swt $startRev $rel "$(git -C $swt rev-parse 'HEAD^{tree}')".Trim()
     if (Merge-Step $sid $br) {
         Write-Merge $a $head $startRev
         Remove-StepWorktree $sid
         Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "attempts/$sid")
         & $Py -I $Retry forget $Work $sid | Out-Null
-        Set-Content $res 'done'; $buf.Add("result: $sid done (gate passed, merged into $Branch)")
+        Set-Content $res 'done'; $buf.Add("result: $sid done (gate passed, merged into $Branch)$(Get-GateSuffix $a)")
     } else {
         Write-Outcome $a 'merge' 'failed'
         if (-not $VerifyOnly) { Set-Content (Join-Path $Work "attempts/$sid") ($attempts + 1) }
@@ -651,7 +698,7 @@ while ($true) {
         $logf = Join-Path $Work "logs/worker-$sid.out"
         Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "results/$sid")
         $procs[$sid] = Start-Process -FilePath 'pwsh' -PassThru -NoNewWindow -RedirectStandardOutput $logf -ArgumentList @(
-            '-NoProfile', '-File', "`"$PSCommandPath`"", '-Repo', "`"$RepoRoot`"", '-Plan', $Plan, '-Agent', $Agent, '-Jobs', $Jobs, '-Worker', $sid, '-Checked', $checkedRev)
+            '-NoProfile', '-File', "`"$PSCommandPath`"", '-Repo', "`"$RepoRoot`"", '-Plan', $Plan, '-Agent', $Agent, '-Jobs', $Jobs, '-Worker', $sid, '-Checked', $checkedRev, '-Peers', ($batch -join ','))
     }
     foreach ($sid in $batch) { $procs[$sid].WaitForExit() }
     $limited = $false; $progressed = $false
