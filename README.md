@@ -9,6 +9,110 @@ Runs the steps of a plan with a coding agent. It stops and restarts safely, and 
 - **Usage report.** After each step, `driver.out` has a usage block: model (requested and reported), effort, time, tokens, cost. It never has the prompt. The same data goes to `ledger.jsonl`.
 - **Nothing extra in your repository.** Logs, ledger, locks and worktrees are in `~/repo-work/<repo>/<plan>/` (`%USERPROFILE%\repo-work\...` on Windows). Set `RALPH_WORK` to change the base directory.
 
+## How it works
+
+### Who runs whom
+
+A stronger reader directs cheaper workers, and a script checks all of them. The driver is a script. It uses no model.
+
+```mermaid
+flowchart TD
+    owner["Owner<br/>goal, acceptance criteria, budget"]
+    orch["Orchestrator<br/>a person, or a high-capability model session"]
+    driver["Driver: ralph-looper<br/>a script, no model"]
+    subgraph step["One step, in its own Git worktree and branch"]
+        worker["Worker<br/>a mid-tier model: claude, codex, copilot or local<br/>(or a script, or the operator)"]
+        gate["Gate<br/>the test command of the step"]
+    end
+    plan[("Plan branch plan/NAME<br/>goal, plan, step files, merged work")]
+    work[("Work directory, outside Git<br/>logs, usage ledger, locks, worktrees")]
+    owner -->|"approves the plan"| orch
+    orch -->|"writes and amends steps"| plan
+    orch -->|"starts, pauses, reconciles"| driver
+    orch -->|"reads failures"| work
+    driver -->|"picks ready steps"| plan
+    driver -->|"starts with one prompt, no chat history"| worker
+    worker -->|"runs"| gate
+    driver -->|"runs again: it does not trust the worker"| gate
+    driver -->|"merges a verified step"| plan
+    driver -->|"writes records"| work
+```
+
+The model of each worker comes from `loop.yaml` (`<agent>_model_<standard|light>`). A step can name its own executor. See [Step routing](#step-routing).
+
+### One step, from pick to merge
+
+```mermaid
+flowchart TD
+    pre{"Plan checker of the target<br/>passes on the plan commit?"}
+    pre -->|no| stop["Stop, exit 11<br/>no worker starts"]
+    pre -->|yes| pick["Pick ready steps<br/>depends_on, touches, lane, jobs"]
+    pick --> run["Worker does the step in its worktree<br/>and runs the gate"]
+    run --> checks["Driver checks, in this order:<br/>1. gate, touches and route are unchanged in the step file<br/>2. the driver runs the gate itself<br/>3. all changed files are inside touches<br/>4. the secret guard is clean"]
+    checks --> ok{"All pass?"}
+    ok -->|yes| merge["Commit, merge into plan/NAME,<br/>record the outcome"]
+    merge --> pick
+    ok -->|no| limit{"max_attempts<br/>reached?"}
+    limit -->|no| again["Next batch: a worker continues<br/>in the same worktree"]
+    again --> run
+    limit -->|yes| blocked["Step blocked<br/>the orchestrator decides"]
+```
+
+Steps of one batch run at the same time, each in its own worktree. The next batch starts when all steps of the batch finish.
+
+### One plan across many repositories
+
+A parent plan can send a child plan to each target repository. Each child is a full loop of its own: its own driver, workers, gates and plan branch. The operator runs the fan-out tool and publishes the results. See [docs/fanout.md](docs/fanout.md).
+
+```mermaid
+flowchart TD
+    people["Orchestrator and operator"]
+    subgraph parent["Parent repository"]
+        pd["Parent driver"]
+        pw["Parent workers<br/>write and test the seed (the child plan)"]
+        fan["lib/fanout.py<br/>one wave of targets at a time"]
+    end
+    subgraph ta["Target repository A"]
+        ad["Child driver"] --> aw["Workers"] --> ag["Gates"]
+    end
+    subgraph tb["Target repository B"]
+        bd["Child driver"] --> bw["Workers"] --> bg["Gates"]
+    end
+    subgraph tc["Target repository C, and so on"]
+        cd["Child driver"] --> cw["Workers"] --> cg["Gates"]
+    end
+    people -->|"start"| pd
+    pd --> pw
+    pw -->|"seed"| fan
+    people -->|"run a wave"| fan
+    fan --> ad & bd & cd
+```
+
+The order of one wave:
+
+```mermaid
+sequenceDiagram
+    participant P as Parent driver
+    participant O as Operator
+    participant F as lib/fanout.py
+    participant C as Child drivers
+    participant W as Workers and gates
+    participant R as Remotes
+    Note over P: Agent steps write and test the seed
+    P-->>O: Operator step waits (exit 12)
+    O->>F: run one wave (pilot first, then the fleet)
+    F->>C: Commit the seed on rollout/CHILD, start one driver for each target
+    C->>W: One step at a time: worker, gate, merge
+    W-->>C: Verified steps
+    C-->>F: Exit code, final commit, digest of the gate logs
+    O->>F: verify
+    O->>R: Publish each child through the review process of its repository
+    O->>F: published
+    O->>P: Start the parent again
+    Note over P: The gate of the operator step reads the wave records
+    Note over P,R: The parent is done only when each target of the inventory has a verified result.
+```
+
 ## Planners and orchestrators start here
 
 - **Before launch:** the [plan author's guide](docs/planning.md). Trace inputs, set `touches`, run the preflight, preview the batch.

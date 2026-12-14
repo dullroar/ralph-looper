@@ -1,0 +1,44 @@
+---
+id: 06-driver-checkpoints
+status: pending
+depends_on: [05-driver-escalation]
+touches:
+  - ralph-looper
+  - ralph-looper.ps1
+  - lib/checkpoint.py
+  - tests/test_checkpoint.py
+  - tests/run.sh
+  - tests/run-pwsh.sh
+lane: none
+gate: python3 tests/test_checkpoint.py && bash tests/run.sh && command -v pwsh && bash tests/run-pwsh.sh && python3 scripts/check_context.py
+claimed_by: ""
+claimed_at: ""
+evidence: ""
+---
+
+# Run regression checkpoints and acceptance on the frozen plan head
+
+## Change
+
+Write `lib/checkpoint.py` for the decisions. Change both drivers in one commit to call it.
+
+- `due`: after a batch, say if a regression checkpoint is due: `regression_every` merged steps since the last fresh regression record, or a rule that asks for it.
+- A checkpoint runs between batches, with the driver lock held and no worker running. Make a detached worktree of the plan head in the work directory, as the target preflight does. Run the commands of the level there. Write an evidence record of kind `checkpoint`. Remove the worktree.
+- When a regression checkpoint fails, run the level on each merge commit since the last fresh record, oldest first, and stop at the first failure. Print `CHECKPOINT FAILED: regression at <commit>; first failing merge: <step> <commit>; log: <file>` and exit 13. Count no attempt and start no worker. The next run checks again and continues only after a pass.
+- When all steps are done and the target has a declaration, look for a fresh record of kind `acceptance` and level `full` for the tree of the plan head. If there is none, run the full level, with its test IDs. On a pass print `ACCEPTED: full at <commit> tree <tree>` and exit 0. On a failure print `ACCEPTANCE FAILED` with the log and exit 13.
+- Add `--check LEVEL` (`-Check`): run a level on the plan head now and write a record of kind `manual`. Exit 0 or 13.
+- Add the capability word `checkpoints`. Document exit 13 in the usage text of both drivers.
+
+Test both driver entry points with a fake agent: `regression_every` of 0, 1 and 4; a break at the first, a middle and the last merge of a batch; a restart after a failed checkpoint; a repair step that the orchestrator adds, then a pass; acceptance with a fresh record (no second run); acceptance after a new commit on the plan branch (stale, runs again); a target without the file (today's behavior and the notice); `kill -9` during a checkpoint, then a restart.
+
+## Do not change
+
+A checkpoint never changes a step status, an attempt count or the plan branch. The gate.
+
+## Done when
+
+The gate passes. Record the revision, the commands, the results and each skipped check in this file.
+
+## Resume notes
+
+(none)

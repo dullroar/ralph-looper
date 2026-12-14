@@ -1,0 +1,42 @@
+---
+id: 16-pilot-lessons
+status: pending
+depends_on: [15-pilot-run]
+touches:
+  - plans/test-scheduling/records/pilot-lessons.md
+  - plans/test-scheduling/seeds/fleet
+  - plans/test-scheduling/fleet
+lane: none
+gate: test -s plans/test-scheduling/records/pilot-lessons.md && grep -q '^## Recommendation' plans/test-scheduling/records/pilot-lessons.md && python3 plans/test-scheduling/fleet/render.py --self-test && python3 scripts/check_context.py
+claimed_by: ""
+claimed_at: ""
+evidence: ""
+---
+
+# Record the pilot results and assign each remaining target
+
+## Change
+
+Write `records/pilot-lessons.md`:
+
+- Criterion 7 and 8 of the [plan](../plan.md#acceptance-criteria): expected, measured, pass or fail, from `records/pilot.tsv`.
+- The tokens and the attempts for each merged step of the live pilot child, from its usage ledger (`python3 lib/report.py`). Say that this is an observation without a control.
+- The escalated steps by reason, and how many the orchestrator sent back unchanged. The count of retries after `partial` with progress, and how many merged: keep or drop that retry.
+- Each surprise: a command that the audit could not find, a rule that matched too much or too little, a time that the lock added.
+- `## Recommendation`: start the fleet or not; the threshold between "short suite" and "long suite", from the measured overhead of a checkpoint; the handling of a target that has no hosted tests. Give one recommendation for each, with the number behind it.
+
+Write the child seeds for each shape of the rollout table in `seeds/fleet/`. Write `fleet/render.py`: it reads the owner inventory and the audit facts from the runtime directory, assigns each target to a shape and writes the wave manifests there. The inventory and the manifests stay outside Git. `--self-test` runs the assignment on synthetic rows, one for each shape, the deferred, the exempt and the archived group.
+
+Apply a pilot finding to the seeds here. A finding that changes the runner needs a repair step from the orchestrator, before the fleet.
+
+## Do not change
+
+The pilot records. The acceptance criteria. The gate.
+
+## Done when
+
+The gate passes. Record the revision, the commands, the results and each skipped check in this file.
+
+## Resume notes
+
+(none)
