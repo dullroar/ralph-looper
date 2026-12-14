@@ -19,6 +19,7 @@ Read the list. Open only the plans whose "Read me when" line matches your task.
 
 <!-- BEGIN GENERATED INDEX -->
 
-<!-- Nothing to list yet. -->
+* [test-scheduling/plan.md](./test-scheduling/plan.md)
+  Read me when: you want plan runs to spend less time and fewer tokens on tests without losing coverage or acceptance authority.
 
 <!-- END GENERATED INDEX -->
