@@ -8,7 +8,7 @@ Usage: usage.py --agent claude|codex|copilot|other --out FILE --ledger FILE --rc
        usage.py --record start|outcome --ledger FILE --step ID [--route R] [--attempt N] [--attempt-id ID]
                 [--launched true|false] [--stage S] [--disposition D] [--worker-exit N] [--worker-timeout true|false]
                 [--gate pass|fail|none] [--gate-exit N] [--gate-timeout true|false] [--changed-keys K,K]
-                [--merged-head SHA] [--elapsed N]
+                [--merged-head SHA] [--elapsed N] [--reason WORD]
 
 Each run line has `route`, `attempt` and `gate` (`none` until the gate runs). The mode
 --record-gate appends a short line {kind: gate, step, route, attempt, gate} after the gate ran.
@@ -19,7 +19,10 @@ Attempt records (a launch line has no `kind`; these lines have one):
 - `attempt_id` is unique for each launch. It connects the start, launch, gate and outcome lines. The attempt
   number can repeat (reset, reopened step). A start without an outcome means the result is unknown.
 - `stage` is where the driver saw the attempt end: executor, contract, gate, scope, secret-guard, merge,
-  operator, route or setup. `disposition` is merged, failed, limit, wait, unavailable or unconfirmed.
+  operator, route or setup. `disposition` is merged, failed, escalated, limit, wait, unavailable or
+  unconfirmed. `escalated` means that the driver stopped the retries (lib/retry.py). It has `reason`, one
+  of worker-blocked, no-progress, timeout-no-progress, unchanged-repeat or script-unchanged. An old record
+  has no `reason`.
 - `launched` is false for an operator check, an unavailable route and a setup error: no worker started.
 - `worker_exit` is the exit code of the model or script command. `gate_exit` is the exit code of the gate.
   A fact that the driver did not see is null. The records have no logs, prompts, file contents or paths.
@@ -100,6 +103,7 @@ def main() -> int:
     ap.add_argument("--changed-keys", default="")
     ap.add_argument("--merged-head", default="")
     ap.add_argument("--elapsed", type=int, default=None)
+    ap.add_argument("--reason", default="")
     a = ap.parse_args()
     if a.record:
         attempt_id = a.attempt_id or uuid.uuid4().hex
@@ -113,6 +117,8 @@ def main() -> int:
                 line["changed_keys"] = [k for k in a.changed_keys.split(",") if k]
             if a.merged_head:
                 line["merged_head"] = a.merged_head[:12]
+            if a.reason:
+                line["reason"] = a.reason
         append_line(a.ledger, line)
         print(attempt_id)
         return 0
