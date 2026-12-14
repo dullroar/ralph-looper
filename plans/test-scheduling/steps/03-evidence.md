@@ -36,4 +36,6 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+- Base revision: `bf665a5`. Gate: `python3 tests/test_evidence.py` (21 tests, OK) and `python3 scripts/check_context.py` (all ok).
+- No check was skipped.
+- Decisions: records carry `schema: 1`. A line that is not JSON, or has another schema, is ignored and counted. Contract checks use records with `kind` `owed` or `discharged` plus `contract` and `consumer`; step 08 may refine them. `status` uses the full level and the committed `HEAD` tree as the plan head.
