@@ -35,4 +35,8 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+Work revision: `7b49756`. The gate passed on it: `lib/levels.py validate` (ok), `tests/test_levels_parity.py` (8 tests ok), `tests/test_runner_inventory.py` (ok), `scripts/check_context.py` (ok).
+
+Skipped checks: the shell suites, the PowerShell suites and the runner groups. They are not in the gate, and this step changes no driver. `pwsh` was absent on the host, so the PowerShell parts of the full level were not run. Remaining risk: the declared full commands were compared with the workflow as text, not run. Next verification: step 20 runs the full level on the plan head.
+
+Note: the `[[contract]]` check is `python3 tests/test_explain_batch.py`, the existing test of `lib/pick_step.py`. No dedicated contract test exists. The owner may name a better one.
