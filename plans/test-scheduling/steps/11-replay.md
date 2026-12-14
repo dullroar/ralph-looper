@@ -16,7 +16,7 @@ evidence: ""
 
 ## Change
 
-Write `tests/test_schedule_replay.py`. It measures criteria 1 to 6 of the [plan](../plan.md#acceptance-criteria) with a fake agent, script steps and fixed inputs. It uses no model and no network. `RUNBOOK_DRIVER=pwsh` selects the PowerShell driver, as in `tests/test_runbook.py`.
+Write `tests/test_schedule_replay.py`. It measures criteria 1 to 6 and 10 of the [plan](../plan.md#acceptance-criteria) with a fake agent, script steps and fixed inputs. It uses no model and no network. `RUNBOOK_DRIVER=pwsh` selects the PowerShell driver, as in `tests/test_runbook.py`.
 
 - Build one scratch target with a small real test suite, a declaration, 8 steps, `regression_every: 4` and one step that changes a shared fixture. Give the suite a counter file, so that the test can count each run of each level by the worker and by the driver.
 - Run the plan with the runner of the starting commit of this plan (`git worktree` of that commit) and the full command in each gate. Run it again with the new runner and focused gates. Compare the counts with criterion 1.
@@ -25,6 +25,7 @@ Write `tests/test_schedule_replay.py`. It measures criteria 1 to 6 of the [plan]
 - Run the two fault cases of criterion 4.
 - Run the existing suites of criterion 5 through their normal commands. Do not copy their assertions.
 - Run the plan without a declaration on both runners and compare the output lines (criterion 6).
+- Run the nine cases of step 03b on both runners and count the worker launches (criterion 10). Run `plans/test-scheduling/tools/retry_stats.py` on a synthetic ledger that has each kind of failed attempt, and compare its table 3 with the expected counts.
 
 Write `records/replay.md`: for each criterion and each shell, the expected value, the measured value, the command and the commit. Record the wall time of both runs as an observation of this host. Do not claim a hosted result.
 

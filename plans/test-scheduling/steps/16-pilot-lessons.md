@@ -21,6 +21,7 @@ Write `records/pilot-lessons.md`:
 
 - Criterion 7 and 8 of the [plan](../plan.md#acceptance-criteria): expected, measured, pass or fail, from `records/pilot.tsv`.
 - The tokens and the attempts for each merged step of the live pilot child, from its usage ledger (`python3 lib/report.py`). Say that this is an observation without a control.
+- The escalated steps by reason, and how many the orchestrator sent back unchanged. The count of retries after `partial` with progress, and how many merged: keep or drop that retry.
 - Each surprise: a command that the audit could not find, a rule that matched too much or too little, a time that the lock added.
 - `## Recommendation`: start the fleet or not; the threshold between "short suite" and "long suite", from the measured overhead of a checkpoint; the handling of a target that has no hosted tests. Give one recommendation for each, with the number behind it.
 

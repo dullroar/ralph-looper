@@ -2,7 +2,7 @@
 
 This record keeps three things apart: what was observed, what the plan assumes, and what nobody measured yet. All observations are from 2026-12-14, on one development host, from committed files and from the runtime records of earlier plan runs.
 
-To repeat the ledger numbers, run `python3 -I plans/test-scheduling/tools/ledger_stats.py`. The tool reads the ledgers under `$RALPH_WORK` and writes nothing.
+To repeat the ledger numbers, run `python3 -I plans/test-scheduling/tools/ledger_stats.py` and, for the retries, `python3 -I plans/test-scheduling/tools/retry_stats.py`. Both tools read the records under `$RALPH_WORK` and write nothing.
 
 ## Findings
 
@@ -114,6 +114,61 @@ In `repo-template` the full local gate is a list of commands in `AGENTS.md`. The
 
 `command -v pwsh` found nothing on 2026-12-14. The gates of the driver steps require it.
 
+## Retries
+
+The owner asked on 2026-12-14: how often does a step fail until `max_attempts`, how much of that is a transient error, and is the retry loop worth its cost? The sample is the agent steps of the plan runs that have outcome records: 530 episodes, 90.6 hours. An episode is the attempts of one step until a merge.
+
+### F19. 92% of the steps merge at the first attempt, and failed attempts take 31% of the time
+
+486 of 530 episodes merged at the first attempt. The 67 failed attempts took 28.2 of 90.6 hours.
+
+| Attempt | Started | Merged | Hours |
+| --- | --- | --- | --- |
+| 1 | 530 | 486 (92%) | 74.6 |
+| 2 | 40 | 24 (60%) | 12.0 |
+| 3 | 10 | 3 | 3.8 |
+| 4 | 1 | 1 | 0.2 |
+
+In all ledgers, old ones included, 5 of 94 third attempts merged. The old records are less exact.
+
+### F20. What the failed attempt looked like predicts the retry
+
+| The failed attempt | Count | Next attempt merged | Next attempt failed | No next attempt | Hours in these attempts | Hours in the next attempts |
+| --- | --- | --- | --- | --- | --- | --- |
+| The worker finished and the driver gate failed | 20 | 17 | 2 | 1 | 5.5 | 6.1 |
+| The worker said `blocked` | 27 | 0 | 14 | 13 | 6.5 | 0.5 |
+| The worker said `partial` | 6 | 0 | 4 | 2 | 1.3 | 0.1 |
+| The worker reached the step timeout | 4 | 2 | 2 | 0 | 12.9 | 6.9 |
+| The worker ran less than 5 seconds | 10 | 9 | 1 | 0 | 2.0 | 2.5 |
+
+- A retry after "the gate disagrees with the worker" works: 17 of 19. The repair took about two minutes in most cases. This is what the loop is good for.
+- A retry after `blocked` or `partial` never merged: 0 of 18. Each such retry is short (11 to 50 seconds for most), so the lost time is small. The real cost is the delay before the orchestrator looks.
+- "No next attempt" means that somebody took the step over before the loop tried again.
+
+### F21. The loop ran to `max_attempts` without a merge in 6 of 530 episodes
+
+In each of the six, the worker said `blocked` or `partial` in the first or second attempt. The later attempts took 11 to 19 seconds each. So this case is rare and cheap in time. It is not where the hours go.
+
+### F22. Worker timeouts are where the hours go
+
+Four attempts reached the step timeout of 180 minutes. They took 12.9 hours, which is 46% of all time in failed attempts. One step reached the timeout three times in sequence and committed nothing: more than 9 hours. Among the 493 merged attempts, the worker took 1.5 minutes at the median, 23.5 minutes at the 95th percentile and 110 minutes at the most. The timeout was far above each attempt that ever merged.
+
+### F23. The record shows no transient failure
+
+All 67 failed attempts ended at the driver gate. None ended at the scope check, the contract check, the secret guard or the merge. No gate reached its timeout. A usage limit is not an attempt and is not in these numbers. The ten attempts with a worker time below 5 seconds are not explained by the record: the worker command did no work, and the gate failed and then passed. A flaky gate, a repair by hand between attempts and a stub worker command all fit. So "transient" has no measured share. It can be zero.
+
+### F24. The driver does not read what the worker says
+
+The prompt asks the worker to end with `STEP-RESULT: <step> done|partial|blocked`. Neither driver reads the line. The template tells the worker "do not retry" when the cause is outside the step, but the driver starts the next attempt.
+
+### F25. The stop rules of the design, applied to the record
+
+Table 3 of the tool applies the rules: no new worker after `blocked`, and none after `partial` or a timeout without a new commit. Result: 17 attempts not started, 7.2 hours not spent, and no merge by a worker lost. Most of the 7.2 hours are the two repeated timeouts of F22.
+
+### What the data does not support
+
+The retry loop as a whole is not the large cost. Most retries that fail are short. The larger costs are the long timeouts (F22) and the first attempts that end `blocked` after a long time (6.5 hours). The stop rules handle the first. The second is a planning cost: a step that cannot finish inside its `touches`. The plan preflight and the planner worksheet exist for it, and this plan does not change them.
+
 ## Assumptions
 
 Each assumption has the step that tests it.
@@ -126,6 +181,7 @@ Each assumption has the step that tests it.
 | A4 | An orchestrator is available when a checkpoint fails, because the driver stops then. | The pilot counts checkpoint failures and the time to repair. |
 | A5 | Workers run the gate more than one time in an attempt. | Not measured. See G1. |
 | A6 | A consumer check can run offline in a scratch worktree of the consumer. | `08-contracts`, with the step front-matter contract as the first case. |
+| A8 | The `STEP-RESULT` line of a worker is reliable enough to stop a step. A wrong `blocked` costs one look by the orchestrator. It cannot pass a step. | `03b-early-stop` counts the escalated steps by reason; the pilot reports how many the orchestrator sent back unchanged. |
 | A7 | A shorter gate lowers tokens, because less test output enters the worker context and fewer attempts fail late. | The pilot reports attempts and tokens. A controlled token comparison needs a live plan. See G2. |
 
 ## Gaps
@@ -133,4 +189,6 @@ Each assumption has the step that tests it.
 - **G1.** No record separates the worker's gate runs from its other work. Step `04-driver-evidence` adds the driver side. The worker side stays an estimate.
 - **G2.** No before and after token measure exists for the same work. The replay and the pilot use script steps and a fake agent, which use no tokens. The first live plan after adoption gives an observation, not a controlled result.
 - **G3.** The gate texts of the two deferred repositories were read on their default branches only. Their running plans can differ.
+- **G5.** The tool pairs worker logs with attempts by their order. A lost log shifts the pairing for that step. Codex runs did not record tokens in the largest plan, so the retry numbers are hours, not tokens.
+- **G6.** The cause of the ten attempts with a worker time below 5 seconds is not recorded (F23).
 - **G4.** Hosted CI time for the new runner tests is unknown until step `20-verify`.

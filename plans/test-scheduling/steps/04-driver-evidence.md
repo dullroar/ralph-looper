@@ -1,7 +1,7 @@
 ---
 id: 04-driver-evidence
 status: pending
-depends_on: [03-evidence]
+depends_on: [03-evidence, 03b-early-stop]
 touches:
   - ralph-looper
   - ralph-looper.ps1

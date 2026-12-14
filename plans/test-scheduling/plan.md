@@ -16,6 +16,8 @@ The [design](design.md) adds three things and removes nothing.
 
 **Evidence.** The driver records each check with its tree, command, result, time and conditions. A read-only command says if the evidence of a plan head is fresh, stale or missing. A change to discovery, sharding, fixtures or caching needs equal test IDs before and after, with duplicates and skips counted.
 
+**Retries that can help.** The owner asked if the retry loop is worth its cost. The [record](evidence.md#retries) says: 92% of the steps merge at the first attempt. A retry after "the worker finished and the gate failed" merged 17 of 19 times. A retry after the worker said `blocked` or `partial` merged 0 of 18 times. Repeated worker timeouts took the most hours. So the loop stays, and the driver stops at once in the cases where a retry never helped. It tells the orchestrator in one line.
+
 Put each rule where one copy reaches its reader. Worker rules go into the step prompt of the runner. Planner and orchestrator rules go into the two guides of the runner. Commands and sensitive paths are facts of a target and go into its declaration. Nothing new goes into a copied script.
 
 The measured cost is mostly in two repositories that the owner deferred. Most other suites take less than two minutes. So the rollout is thin: a target with a short suite gets the declaration and the acceptance run, and no split of its gates. See the [rollout](rollout.md).
@@ -27,7 +29,8 @@ The measured cost is mostly in two repositories that the owner deferred. Most ot
 | [01-levels](steps/01-levels.md) | The declaration format, its validator and the owed-level decision | None |
 | [02-suite-ids](steps/02-suite-ids.md) | Test IDs from three report formats, and an exact comparison | None |
 | [03-evidence](steps/03-evidence.md) | Evidence records and the freshness verdict | None |
-| [04-driver-evidence](steps/04-driver-evidence.md) | Both drivers record each gate and report evidence status | 03 |
+| [03b-early-stop](steps/03b-early-stop.md) | The driver stops a retry that cannot help and tells the orchestrator | 03 |
+| [04-driver-evidence](steps/04-driver-evidence.md) | Both drivers record each gate and report evidence status | 03, 03b |
 | [05-driver-escalation](steps/05-driver-escalation.md) | The owed level runs before the merge; `test_level` is a protected key | 01, 02, 04 |
 | [06-driver-checkpoints](steps/06-driver-checkpoints.md) | Regression checkpoints, acceptance on the frozen plan head, `--check`, exit 13 | 05 |
 | [07-exclusive](steps/07-exclusive.md) | Exclusive checks, load records and the refusal of a timed suite in a parallel gate | 06 |
@@ -47,7 +50,7 @@ The measured cost is mostly in two repositories that the owner deferred. Most ot
 
 ## Parallelism
 
-Steps 01, 02 and 03 own disjoint files and run together. Step 09 can run beside the driver steps. Steps 04 to 07 change both drivers in sequence. Step 08 changes the checkpoint helper and the fan-out tool after them. Use `jobs: 2`. Only one step at a time runs the shell suites.
+Steps 01, 02 and 03 own disjoint files and run together. Step 09 can run beside the driver steps. Steps 03b and 04 to 07 change both drivers in sequence. Step 08 changes the checkpoint helper and the fan-out tool after them. Use `jobs: 2`. Only one step at a time runs the shell suites.
 
 ## Test schedule of this plan
 
@@ -56,7 +59,7 @@ This plan uses the schedule that it builds.
 | Level | Command | When |
 | --- | --- | --- |
 | Focused | The new test file of the step, and `python3 scripts/check_context.py` | The gate of each step |
-| Escalated | `bash tests/run.sh` and `bash tests/run-pwsh.sh` | In the gate of each step that changes a driver (04 to 07) |
+| Escalated | `bash tests/run.sh` and `bash tests/run-pwsh.sh` | In the gate of each step that changes a driver (03b, 04 to 07) |
 | Regression | `python3 scripts/run_runner_tests.py default` | Step 11, after the driver and guide steps merged |
 | Full | The three runner groups, both shell suites, the PowerShell review replay, the plan preflight and the context check | Step 20, on the plan head |
 
@@ -78,7 +81,7 @@ Run the same driver command after an interruption. Steps 13, 15, 17 and 18 are o
 
 ## Acceptance criteria
 
-Each criterion has a number that a command produces. Step 11 measures 1 to 6 with a fake agent and fixed inputs. The pilot measures 7 and 8. Step 19 measures 9.
+Each criterion has a number that a command produces. Step 11 measures 1 to 6 and 10 with a fake agent and fixed inputs. The pilot measures 7 and 8. Step 19 measures 9.
 
 | # | Criterion | Measure | Pass |
 | --- | --- | --- | --- |
@@ -91,6 +94,7 @@ Each criterion has a number that a command produces. Step 11 measures 1 to 6 wit
 | 7 | The pilot is faster and equal | Two runs of one fixture plan in scratch clones of the pilot: full command in each gate, and the new schedule. Three repeats each. | Full-suite runs fall by 50% or more. Median wall time is lower. The acceptance test IDs equal the baseline. Hosted CI passes on the exact head. |
 | 8 | Timed tests keep a quiet host | Start two exclusive checks at the same time from two drivers. Record the lock waits and the durations alone and under load. | 0 overlaps. Both durations are reported. |
 | 9 | The fleet is accounted for | Compare the coverage record with the owner inventory. | Each repository has one row with a result and its evidence. No row is empty. |
+| 10 | No retry that cannot help | Count worker launches in the nine cases of step 03b on the old and the new runner. Apply the stop rules to the recorded ledgers with `tools/retry_stats.py`. | Fake agent: 14 launches in place of 23, with the same merges. Record of 2026-12-14: 17 attempts not started, 7.2 hours not spent, 0 merges by a worker lost. |
 
 Tokens: the replay and the pilot fixture use no model, so they give no token number. Step 16 reports the tokens and the attempts for each merged step of the live pilot child, as an observation. A controlled token comparison is outside this plan.
 
@@ -98,6 +102,7 @@ Tokens: the replay and the pilot fixture use no model, so they give no token num
 
 - **A late failure costs more to locate.** A regression checkpoint after four merges can fail for any of them. The driver finds the first failing merge by running the level on each merge in order. Keep `regression_every` small until the pilot gives a failure rate.
 - **The driver stops when a checkpoint fails.** It does not let later steps build on a broken plan head. An unattended run then waits for an orchestrator. This is a deliberate choice. The alternative, to continue independent steps, hides the break.
+- **A stop rule can stop a step that one more attempt would finish.** In the record this happened zero times. The rules keep the retry where the worker made progress. The pilot reports each escalated step that the orchestrator sent back unchanged.
 - **A focused gate can be too narrow.** The gate still decides if a step is done. The planner guide keeps the rule that a gate must prove the change. The escalation rules and the checkpoint catch what a narrow gate misses, later.
 - **Evidence is bound to the tree, not to the host.** Installed packages and Docker images are outside the tree. The record names the platform. A target that needs more must pin its environment in tracked files.
 - **A declaration can drift from hosted CI.** The parity test in each target compares them. A target without hosted tests gets a visible row in the coverage record, and the owner decides.

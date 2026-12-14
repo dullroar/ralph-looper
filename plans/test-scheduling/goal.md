@@ -6,7 +6,7 @@
 
 ## Goal
 
-A plan run spends less wall-clock time and fewer agent tokens on tests, and proves the same things as before. A step runs the focused tests that prove its change. The driver runs a broader regression check after a batch of merged steps. The driver runs the canonical full suite on a frozen integration revision at acceptance. The driver runs a broader check before the merge of a step that changes shared fixtures, test discovery, security controls or test infrastructure. Each check result names the exact revision, command and outcome, so that the driver can tell when a result is stale.
+A plan run spends less wall-clock time and fewer agent tokens on tests, and proves the same things as before. A step runs the focused tests that prove its change. The driver runs a broader regression check after a batch of merged steps. The driver runs the canonical full suite on a frozen integration revision at acceptance. The driver runs a broader check before the merge of a step that changes shared fixtures, test discovery, security controls or test infrastructure. Each check result names the exact revision, command and outcome, so that the driver can tell when a result is stale. The driver starts a new attempt only where a retry can help, and tells the orchestrator at once in the other cases.
 
 ## Done when
 
@@ -15,6 +15,7 @@ A plan run spends less wall-clock time and fewer agent tokens on tests, and prov
 - A step that changes a declared sensitive path does not merge until the declared broader level passes on that step.
 - The full level runs on the frozen plan head when all steps are done. A pass on another revision, another command or another declaration does not count.
 - A change to discovery, sharding, fixtures or caching has before and after timings and an exact comparison of test IDs. A lost test, a new duplicate or a new skip fails the check unless a reviewed record explains it.
+- After a failed attempt, the driver does not start a worker again when the worker said that it is blocked, or when an attempt added nothing. The orchestrator gets one line with the reason.
 - An offline replay with a fake agent shows the measured results of the [acceptance criteria](plan.md#acceptance-criteria) for Bash and PowerShell.
 - `repo-template` has the declaration and the guidance. One downstream pilot has measured before and after results. Each remaining repository of the owner inventory has a recorded result: adopted, declaration only, not applicable, deferred or exempt.
 

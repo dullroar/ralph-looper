@@ -154,6 +154,27 @@ A `[[contract]]` rule names paths that other repositories depend on. When a step
 - Before dispatch, the driver fails (exit 11) when `jobs` is more than 1 and a step gate has a command of an exclusive level. The message tells the planner to move that command to a level.
 - The lock does not stop the workers of other drivers. A fan-out wave must keep `--jobs` inside the measured capacity of the host. The planner guide says how to measure it.
 
+## Stop rules for retries
+
+The [retry findings](evidence.md#retries) show that the next attempt after some failures never merged. After each failed attempt the driver decides if another attempt can help. `lib/retry.py` holds the decision for both drivers.
+
+| At the end of the failed attempt | Rule | Reason word | Measured |
+| --- | --- | --- | --- |
+| The worker said `blocked` | Stop | `worker-blocked` | 0 of 14 retries merged |
+| The worker said `partial` and the worktree has no new content | Stop | `no-progress` | 0 of 4 retries merged |
+| The worker reached the timeout and the worktree has no new content | Stop | `timeout-no-progress` | 2 of 3 retries reached the timeout again |
+| The worktree is equal to the worktree of the last failed attempt | Stop | `unchanged-repeat` | The orchestrator guide says this today; a person must see it |
+| A script step failed and the plan commit did not change | Stop | `script-unchanged` | 0 of 21 third attempts of a script merged |
+| The worker finished and the gate failed | Retry, up to `max_attempts` | | 17 of 19 retries merged |
+| The worker reached the timeout, with new content | Retry, up to `max_attempts` | | 1 of 1 retries merged |
+| The worker said `partial`, with new content | Retry one time | | 0 of 4 retries merged. The rule stays, because a worker that has no budget left ends this way. Step 16 looks at the count again. |
+
+"Stop" means: the driver commits `status: blocked` with the reason, writes the outcome with the disposition `escalated`, prints `NEEDS ORCHESTRATOR: <step>: <reason>`, and continues independent steps. The run ends with exit 11, as today for a blocked step. The orchestrator reads the Resume notes and the gate log, then amends, repairs or asks the owner, as the orchestrator guide says.
+
+The driver reads the last `STEP-RESULT` line of the worker output. This line can stop a step. It can never pass one.
+
+The planner guide gets one rule from the same data: set `step_timeout_minutes` from measured worker times, not from the longest time that someone can think of.
+
 ## Proposed file changes
 
 | File | Repository | Kind | Change | Step |
@@ -161,8 +182,9 @@ A `[[contract]]` rule names paths that other repositories depend on. When a step
 | `lib/levels.py`, `docs/test-levels.md` | ralph-looper | governs | New. Parse and validate the declaration. Decide the owed level from changed paths. | 01 |
 | `lib/suite_ids.py` | ralph-looper | governs | New. Normalize and compare test IDs. | 02 |
 | `lib/evidence.py` | ralph-looper | governs | New. Write evidence records. Give the freshness verdict. | 03 |
+| `lib/retry.py` | ralph-looper | governs | New. Decide retry or stop after a failed attempt. Both drivers call it. | 03b |
 | `ralph-looper`, `ralph-looper.ps1` | ralph-looper | governs | Record each gate. `--evidence`. The owed check before the merge. Checkpoints, acceptance, `--check`, exit 13. The exclusive lock. New capability words. | 04 to 07 |
-| `lib/usage.py`, `lib/report.py` | ralph-looper | governs | Gate duration in the ledger. The stage `escalation`. Check counts by level in the report. | 04, 05 |
+| `lib/usage.py`, `lib/report.py` | ralph-looper | governs | The disposition `escalated` and its reason. Gate duration in the ledger. The stage `escalation`. Check counts by level in the report. | 03b, 04, 05 |
 | `lib/pick_step.py`, `lib/resume_step.py` | ralph-looper | governs | `test_level` as a protected key and a contract key. | 05 |
 | `lib/checkpoint.py` | ralph-looper | governs | New. When a checkpoint is due. The first failing merge. Acceptance. | 06 |
 | `lib/contracts.py`, `lib/fanout.py` | ralph-looper | governs | New owed and discharge records. `fanout.py verify` requires fresh acceptance where the child declares levels. | 08 |
@@ -190,7 +212,7 @@ Rules that only a person can follow stay guidance. Rules that a script can decid
 
 ## Protected invariants
 
-1. The driver runs each gate itself. A worker's result is never evidence.
+1. The driver runs each gate itself. A worker's result is never evidence. A worker's word can stop its step and can never pass it.
 2. The driver reads the gate, `touches`, the route keys, `test_level` and the declaration from the plan commit. A worker cannot change its own contract or the levels.
 3. A change outside `touches` fails the attempt.
 4. The secret guard runs before each merge. No new path merges work without it.
