@@ -25,6 +25,8 @@
 # runs the gate, scope, secret and merge checks now. A failed check uses no attempt and the step stays
 # open. --reconcile-status shows the state, also after a conflict or an interruption.
 # Exit codes of --reconcile: 0 done, 2 bad arguments, 3 a loop runs, 11 refused or a check failed.
+# After a failed attempt, lib/retry.py decides if a retry can help. If not, the driver blocks the step at once,
+# records the disposition `escalated` with a reason, and prints `NEEDS ORCHESTRATOR: <step>: <reason>`.
 # Exit codes: 0 all steps done, 3 already running, 10 stopped early, 11 blocked (also an amended or
 #             held step), 12 waiting for operator, 75 usage limit (handoff).
 set -uo pipefail
@@ -49,7 +51,7 @@ while [ $# -gt 0 ]; do
     --plan-head) plan_head="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
     --reason) reason="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
     --verify-only) VERIFY_ONLY=1; shift ;;
-    --capabilities) printf '%s\n' step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced; exit 0 ;;
+    --capabilities) printf '%s\n' step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop; exit 0 ;;
     -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
     *) echo "ralph-looper: unknown argument '$1'" >&2; exit 2 ;;
   esac
@@ -210,7 +212,7 @@ record_start() {  # record_start : write the start record and set aid. Call it j
   aid="$(python3 -I "$HERE/lib/usage.py" --record start --ledger "$LEDGER" --step "$sid" --route "$exe" \
     --attempt "$((attempts+1))" 2>/dev/null)"
 }
-record_outcome() {  # record_outcome STAGE DISPOSITION : the terminal record. Empty facts stay unknown (null).
+record_outcome() {  # record_outcome STAGE DISPOSITION [REASON] : the terminal record. Empty facts stay unknown (null).
   local -a a=(--record outcome --ledger "$LEDGER" --step "$sid" --route "$exe" --attempt "$((attempts+1))"
               --attempt-id "$aid" --launched "$launched" --stage "$1" --disposition "$2" --gate "$gate_state"
               --elapsed "$(( ($(now_ms) - t0) / 1000 ))")
@@ -218,6 +220,7 @@ record_outcome() {  # record_outcome STAGE DISPOSITION : the terminal record. Em
   [ -n "$gate_exit" ] && a+=(--gate-exit "$gate_exit" --gate-timeout "$gate_timeout")
   [ -n "$changed_keys" ] && a+=(--changed-keys "$changed_keys")
   [ -n "$merged_head" ] && a+=(--merged-head "$merged_head")
+  [ -n "${3:-}" ] && a+=(--reason "$3")
   python3 -I "$HERE/lib/usage.py" "${a[@]}" > /dev/null 2>&1 || true
 }
 run_gate() {  # run_gate : run $gate in $swt. Sets gate_state, gate_exit and gate_timeout. Exit 0 if it passed.
@@ -238,19 +241,44 @@ record_merge() {  # record_merge HEAD BASE : after merge_step. Record a merge on
   fi
 }
 
-# attempt_failed MESSAGE : count a failed attempt; block the step after MAX_ATTEMPTS.
-# Uses the locals of run_step (sid, attempts, buf, rel).
-attempt_failed() {
-  if [ "$VERIFY_ONLY" = 1 ]; then   # no worker ran: no attempt, and the step stays open
-    echo fail > "$WORK/results/$sid"; buf+=$'\n'"result: $1 (verify only: no attempt used)"; return
+# settle_failure LINE : apply a saved decision "VERDICT REASON ATTEMPT" of lib/retry.py. It sets the attempt count,
+# blocks the step after a stop or after MAX_ATTEMPTS, and keeps the failed attempt for the next decision.
+# Safe to run again after a kill. Uses the locals of run_step (sid, buf, rel).
+settle_failure() {
+  local verdict reason n why=""
+  read -r verdict reason n <<< "$1"
+  echo "$n" > "$WORK/attempts/$sid"; echo fail > "$WORK/results/$sid"
+  if [ "$verdict" = stop ]; then
+    why="$reason"
+  elif [ "$n" -ge "$MAX_ATTEMPTS" ]; then
+    why="after $MAX_ATTEMPTS attempts"
   fi
-  echo $((attempts+1)) > "$WORK/attempts/$sid"; echo fail > "$WORK/results/$sid"
-  buf+=$'\n'"result: $1"
-  if [ $((attempts+1)) -ge "$MAX_ATTEMPTS" ]; then
+  if [ -n "$why" ]; then
     $PICK set "$PWT/$rel" status blocked
-    ( flock 8; git -C "$PWT" add -- "$rel" && git -C "$PWT" commit -q -m "plan($plan): $sid blocked after $MAX_ATTEMPTS attempts" ) 8>"$WORK/merge.lock"
+    ( flock 8; git -C "$PWT" add -- "$rel" && git -C "$PWT" commit -q -m "plan($plan): $sid blocked: $why" ) 8>"$WORK/merge.lock"
     buf+=$'\n'"result: $sid marked blocked"
+    [ "$verdict" = stop ] && buf+=$'\n'"NEEDS ORCHESTRATOR: $sid: $reason (see Resume notes and logs/gate-$sid.out)"
   fi
+  python3 -I "$HERE/lib/retry.py" settle "$WORK" "$sid"
+}
+
+# attempt_failed STAGE MESSAGE : write the outcome record of a failed attempt and decide if a retry can help
+# (lib/retry.py). The decision is saved before it is applied, so a kill -9 does not lose it.
+# Uses the locals of run_step (sid, attempts, buf, exe, out, base, tree_before, tree_after, worker_timeout).
+attempt_failed() {
+  local line verdict reason
+  if [ "$VERIFY_ONLY" = 1 ]; then   # no worker ran: no attempt, and the step stays open
+    record_outcome "$1" failed
+    echo fail > "$WORK/results/$sid"; buf+=$'\n'"result: $2 (verify only: no attempt used)"; return
+  fi
+  local -a args=(--attempt "$((attempts+1))" --timeout "${worker_timeout:-false}" --route "$exe"
+                 --tree-before "$tree_before" --tree-after "$tree_after" --base "$base")
+  [ "$exe" = script ] || args+=(--output "$out")
+  line="$(python3 -I "$HERE/lib/retry.py" failed "$WORK" "$sid" "${args[@]}" 2>/dev/null)" || line="retry - $((attempts+1))"
+  read -r verdict reason _ <<< "$line"
+  if [ "$verdict" = stop ]; then record_outcome "$1" escalated "$reason"; else record_outcome "$1" failed; fi
+  buf+=$'\n'"result: $2"
+  settle_failure "$line"
 }
 
 # ---- operator step: no agent. Run the gate in a fresh worktree. A failed gate is not an attempt. ----
@@ -295,7 +323,7 @@ run_step() {
   local sid="$1" swt="$WT/$1" br="step/$plan/$1" rel spec base tier model effort attempts out rc start secs
   local head_before prompt buf gate fm_agent fallback exe cmd runcmd ublock changed allowed_txt scope_rc
   local aid="" launched=false t0 worker_exit="" worker_timeout="" changed_keys="" merged_head="" head
-  local gate_state=none gate_exit="" gate_timeout="" did_timeout=false
+  local gate_state=none gate_exit="" gate_timeout="" did_timeout=false tree_before="" tree_after="" pend pv pn
   t0="$(now_ms)"; exe="$agent"
   rel="$(step_rel "$sid")"; spec="$WORK/spec/$sid.md"
   attempts="$(cat "$WORK/attempts/$sid" 2>/dev/null || echo 0)"
@@ -313,6 +341,18 @@ run_step() {
   if [ "$VERIFY_ONLY" = 1 ]; then   # reconciled work: the checks only, no worker
     exe=reconcile model=no-worker rc=none buf="verifying step $sid (reconciled work, no worker)"
     verify_step; return
+  fi
+  # A decision that an earlier run saved and did not apply (a kill between the failed attempt and its end).
+  if pend="$(python3 -I "$HERE/lib/retry.py" pending "$WORK" "$sid" 2>/dev/null)"; then
+    if [ -d "$swt" ]; then
+      buf="recovering the decision of step $sid: $pend"
+      read -r pv _ pn <<< "$pend"
+      settle_failure "$pend"
+      if [ "$pv" = stop ] || [ "$pn" -ge "$MAX_ATTEMPTS" ]; then printf '%s\n' "$buf"; return; fi
+      attempts="$pn"
+    else
+      rm -f "$WORK/retry/$sid.pending"   # the step worktree is gone: the orchestrator reset the step
+    fi
   fi
   fm_agent="$($PICK field "$spec" agent)"; fallback="$($PICK field "$spec" fallback)"
   exe="${fm_agent:-$agent}"
@@ -341,6 +381,7 @@ run_step() {
 
   out="$WORK/logs/$sid-$(date +%Y%m%dT%H%M%S).json"
   head_before="$(git -C "$swt" rev-parse HEAD)"
+  tree_before="$(python3 -I "$HERE/lib/evidence.py" tree "$swt" 2>/dev/null)"
   start=$(date +%s)
   if [ "$exe" = script ]; then
     # ---- script step: a deterministic command. No model call. ----
@@ -354,6 +395,7 @@ run_step() {
       echo "script step has no run: command" > "$out.err"; rc=2; worker_timeout=false
     fi
     worker_exit="$rc"
+    tree_after="$(python3 -I "$HERE/lib/evidence.py" tree "$swt" 2>/dev/null)"
     secs=$(( $(date +%s) - start ))
     ledger_script "$sid" "$rc" "$secs" "$tier" "$((attempts+1))" "$aid"
     buf+=$'\n'"--- usage: step=$sid agent=script ---"$'\n'"time: ${secs}s  exit_code: $rc"$'\n'"cost: usd=0 (no model)"
@@ -365,6 +407,7 @@ run_step() {
     run_timed "$STEP_TIMEOUT_MIN" "$cmd" < "$prompt" > "$out" 2> "$out.err"
     rc=$?
     worker_exit="$rc"; worker_timeout="$did_timeout"
+    tree_after="$(python3 -I "$HERE/lib/evidence.py" tree "$swt" 2>/dev/null)"
     secs=$(( $(date +%s) - start ))
     ublock="$(python3 -I "$HERE/lib/usage.py" --agent "$exe" --out "$out" --ledger "$LEDGER" --rc "$rc" \
         --seconds "$secs" --step "$sid" --tier "$tier" --model "$model" --effort "$effort" --route "$exe" --attempt "$((attempts+1))" \
@@ -384,24 +427,21 @@ run_step() {
 verify_step() {
   if ! changed="$($PICK same "$spec" "$swt/$rel")"; then
     changed_keys="${changed//$'\n'/,}"
-    record_outcome contract failed
-    attempt_failed "$sid changed its own gate or scope (keys: ${changed//$'\n'/, })"
+    attempt_failed contract "$sid changed its own gate or scope (keys: ${changed//$'\n'/, })"
     printf '%s\n' "$buf"; return
   fi
   gate="$($PICK field "$spec" gate)"
   if ! run_gate; then
     [ "$VERIFY_ONLY" = 1 ] || record_gate fail
-    record_outcome gate failed
     local how="exit ${gate_exit:-none}"
     [ "$gate_timeout" = true ] && how="timeout"
-    attempt_failed "$sid gate FAILED (gate $how, worker exit $rc, attempt $((attempts+1))/$MAX_ATTEMPTS; see logs/gate-$sid.out)"
+    attempt_failed gate "$sid gate FAILED (gate $how, worker exit $rc, attempt $((attempts+1))/$MAX_ATTEMPTS; see logs/gate-$sid.out)"
     printf '%s\n' "$buf"; return
   fi
   [ "$VERIFY_ONLY" = 1 ] || record_gate pass
   allowed_txt="$($PICK scope "$swt" "$base" "$spec" "$rel" 2> "$WORK/logs/scope-$sid.out")"; scope_rc=$?
   if [ "$scope_rc" != 0 ]; then
-    record_outcome scope failed
-    attempt_failed "$sid changed files outside touches: $(sed 's/^outside touches: //' "$WORK/logs/scope-$sid.out" | paste -sd ' ' -)"
+    attempt_failed scope "$sid changed files outside touches: $(sed 's/^outside touches: //' "$WORK/logs/scope-$sid.out" | paste -sd ' ' -)"
     printf '%s\n' "$buf"; return
   fi
   local -a allowed=()
@@ -421,8 +461,7 @@ verify_step() {
   export SECRET_GUARD="$HERE/scripts/secret_guard.py"
   if ! { python3 -I "$guard" --root "$swt" --staged && python3 -I "$guard" --root "$swt" --range "$base..HEAD"; } > "$guard_out" 2>&1; then
     git -C "$swt" reset -q --hard "$base"; git -C "$swt" clean -qfd
-    record_outcome secret-guard failed
-    attempt_failed "$sid secret guard FAILED (see logs/secret-guard-$sid.out)"
+    attempt_failed secret-guard "$sid secret guard FAILED (see logs/secret-guard-$sid.out)"
     printf '%s\n' "$buf"; return
   fi
   git -C "$swt" commit -q -m "plan($plan): $sid done" || true
@@ -430,7 +469,7 @@ verify_step() {
   if merge_step "$sid" "$br"; then
     record_merge "$head" "$base"
     drop_worktree "$sid"
-    rm -f "$WORK/attempts/$sid"; echo done > "$WORK/results/$sid"
+    rm -f "$WORK/attempts/$sid"; python3 -I "$HERE/lib/retry.py" forget "$WORK" "$sid"; echo done > "$WORK/results/$sid"
     buf+=$'\n'"result: $sid done (gate passed, merged into $BRANCH)"
   else
     record_outcome merge failed

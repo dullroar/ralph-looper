@@ -36,7 +36,14 @@ a reopened step does not give a new first launch. A fallback launch is not a fir
 - `operator_merges`, `operator_waits`, `unavailable_routes`, `setup_failures`: outcome records without a
   launch. They are not in the launch counts. `operator_merges` counts logical steps. The others count records.
 A rate or ratio with a zero denominator is null in JSON and `n/a` in md and tsv.
-The md and tsv formats print three tables with a blank line between them: runs, attempt evidence, totals.
+
+Early stops (lib/retry.py). An outcome record with the disposition `escalated` and a `reason` is a launch that
+ended in a stop of the retries. It is a known outcome without a merge.
+- `escalated` (JSON) and the fourth table: the steps that were escalated, by reason. A step counts one time, with
+  the reason of its last escalation. An old record without a reason counts as `unknown`.
+- `attempts_by_number` (JSON) and the fifth table: for each attempt number, the launches and the verified merges.
+The md and tsv formats print five tables with a blank line between them: runs, attempt evidence, totals,
+escalated steps, attempts by number.
 """
 from __future__ import annotations
 
@@ -150,7 +157,7 @@ def result_of(a: dict) -> str:
     d = a["outcome"].get("disposition")
     if d == "merged":
         return "merged"
-    return "not-merged" if d in ("failed", "limit") else "unconfirmed"
+    return "not-merged" if d in ("failed", "escalated", "limit") else "unconfirmed"
 
 
 def new_group() -> dict:
@@ -247,6 +254,28 @@ def summarize(ledgers: list[pathlib.Path], by: str) -> tuple[list[dict], list[di
     return out, sums, bad[0]
 
 
+def retry_stats(ledgers: list[pathlib.Path]) -> tuple[list[dict], list[dict]]:
+    """Steps that the driver escalated, by reason, and the launches and merges by attempt number."""
+    reasons: dict[str, int] = {}
+    numbers: dict[int, list[int]] = {}
+    for ledger in ledgers:
+        launches, _ = join_attempts(read_ledger(ledger, [0]))
+        escalated: dict = {}
+        for a in launches:
+            source = a["run"] or a["start"] or a["outcome"]
+            n = source.get("attempt")
+            if isinstance(n, int):
+                counts = numbers.setdefault(n, [0, 0])
+                counts[0] += 1
+                counts[1] += result_of(a) == "merged"
+            if a["outcome"] and a["outcome"].get("disposition") == "escalated":
+                escalated[a["step"]] = a["outcome"].get("reason") or "unknown"
+        for reason in escalated.values():
+            reasons[reason] = reasons.get(reason, 0) + 1
+    return ([{"reason": k, "steps": v} for k, v in sorted(reasons.items())],
+            [{"attempt": k, "launches": v[0], "merges": v[1]} for k, v in sorted(numbers.items())])
+
+
 def fmt(v, key: str) -> str:
     if v is None:
         return "not reported" if key == "usd" else "n/a"
@@ -283,6 +312,7 @@ def main() -> int:
         ledgers = sorted(root.rglob("ledger.jsonl"))
     try:
         rows, totals, bad = summarize(ledgers, a.by)
+        escalated, by_number = retry_stats(ledgers)
     except (OSError, UnicodeDecodeError):
         print("report: cannot read a ledger", file=sys.stderr)
         return 2
@@ -290,7 +320,8 @@ def main() -> int:
         print(f"report: {bad} malformed line(s)", file=sys.stderr)
         return 2
     if a.format == "json":
-        print(json.dumps({"rows": rows, "totals": totals, "malformed_lines": bad}, indent=2))
+        print(json.dumps({"rows": rows, "totals": totals, "escalated": escalated, "attempts_by_number": by_number,
+                          "malformed_lines": bad}, indent=2))
     else:
         lead = [a.by] if a.by else []
         # a launch without a run line (interrupted) is in the attempt evidence only
@@ -299,6 +330,11 @@ def main() -> int:
         print_table(lead + EVIDENCE_COLS, rows, a.format)
         print()
         print_table(lead + TOTAL_COLS, totals, a.format)
+        print()
+        print_table(["escalated_reason", "steps"], [{"escalated_reason": r["reason"], "steps": r["steps"]}
+                                                    for r in escalated], a.format)
+        print()
+        print_table(["attempt", "launches", "merges"], by_number, a.format)
         if bad:
             print(f"\nmalformed lines skipped: {bad}")
     return 0

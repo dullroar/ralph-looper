@@ -62,4 +62,35 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+Work is complete for this step. The gate passes. The driver records the verified status.
+
+### What was built
+
+- `lib/retry.py`: `word`, `decide`, `failed`, `pending`, `settle`, `last`, `forget`. The decision is a pure function. `failed` saves it in `$WORK/retry/<step>.pending` before the driver applies it. `settle` keeps the tree and plan commit of the failed attempt in `$WORK/retry/<step>.last` for the next decision. `forget` runs after a merge.
+- Both drivers: measure the tree before and after the worker (`lib/evidence.py tree`), call `retry.py failed` after each failed attempt, write the outcome record (`escalated` and `reason` on a stop), block the step with the reason in the commit message, print the `NEEDS ORCHESTRATOR` line. At the start of a step they apply a saved decision that a kill left behind. Capability word `early-stop`.
+- `lib/usage.py`: `--reason`. `lib/report.py`: `escalated` (by reason) and `attempts_by_number` in JSON, and two more tables in md and tsv.
+- `tests/fake-agent.sh`: `FAKE_SEQ` and `FAKE_SEQ_<STEP>`. `tests/test_retry_policy.py`: unit tests, and the nine cases of the table, with controls, for both drivers. `tests/run.sh` and `tests/run-pwsh.sh` run a smoke subset (`--only smoke`) and check the new capability word.
+
+### Decisions to check
+
+- On a stop the attempt counter is incremented as for any attempt (it equals the number of launches). I read "does not change" as: no jump to `max_attempts`.
+- The script rule stops when there is no earlier failed attempt, or when its plan commit equals the plan commit of this attempt. A script step fails once and stops. After the orchestrator amends the plan and resets the step, the next failure retries one time (the plan commit differs from the last failed attempt), then stops.
+- The rule "`partial` with new content: retry one time" is bounded by `max_attempts` only. `retry.py` gets no earlier result word, so it cannot count a second `partial`. Step 16 looks at the counts again.
+- A kill between saving the decision and writing the outcome record leaves no outcome record. The report shows that launch as incomplete. The decision itself is applied after the restart (tested). A second outcome record would break the rule that an attempt id has one outcome.
+
+### Regression tests outside `touches` that now fail (amendment needed)
+
+The stop rules change what these tests assume. They are not in the gate of this step and I did not edit them. The orchestrator must amend them (the owner of step 10 or 11, or a new step), then run `python3 scripts/run_runner_tests.py default`, `... long-run` and `... resume`.
+
+- Failing command: `python3 scripts/run_runner_tests.py default` (exit 1), `tests/test_target_preflight.py`, `test_a_passing_result_is_used_again_for_equal_inputs` (bash and PowerShell). The step `01-a` has `gate: false`. The worker writes nothing new in attempt 2, so the driver stops with `unchanged-repeat` and the run ends with exit 11, not 10. The test needs a worker that changes the tree in each attempt, or exit 11.
+- Failing command: `python3 tests/test_long_run.py`, `test_withheld_repair_fails_bash` and `_pwsh`. `04-close` now has 2 launches (`unchanged-repeat`), not 3.
+- Failing command: `python3 tests/test_runbook.py`, `test_review_repair_replay`. `04-close` is a `script` step with `run: true`. It fails once and now stops with `script-unchanged`, so its status is `blocked`, not `pending`. `docs/orchestration.md` (the example and its text "This prevents an unchanged repeat") needs the reopen flow of "A blocked step".
+- Not run: `python3 scripts/run_runner_tests.py long-run` as a group (I ran `test_long_run.py` and `test_runbook.py` alone). `test_resume_amendment.py` passes (48 tests).
+- Docs that name the capability words and the exit codes (`docs/routing.md`, `README.md`, the guides) are for step 10.
+
+### Evidence
+
+- Working revision: the commit of this step on branch `step/test-scheduling/03b-early-stop`.
+- Commands that passed: `python3 tests/test_retry_policy.py` (unit tests, bash driver cases, PowerShell driver cases), `python3 tests/test_report.py`, `bash tests/run.sh`, `command -v pwsh`, `bash tests/run-pwsh.sh`, `python3 scripts/check_context.py`. Also `python3 tests/test_resume_amendment.py`, `python3 tests/test_runner_inventory.py`, and the default group except `test_target_preflight.py`.
+- Launches with the new driver: blocked 1, partial and no commit 1, partial with progress then finish 2, timeout and no commit 1, timeout with commit then finish 2, repair 2, no change in attempt 2: 2, script unchanged 1, script amended 2 (and 3 when the amended step fails again). The old driver launched 3, 3, 2, 3, 2, 2, 3, 3, 2 in the same cases (the table of the step).
+- Skipped checks: none in the gate. Remaining risk: the three regression tests above.

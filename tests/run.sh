@@ -222,7 +222,10 @@ r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 assert any(x.get("kind")=="gate" and x["gate"]=="fail" for x in r), r' "$W/gatefail/ledger.jsonl" || fail "no failing gate line"
 python3 -I "$HERE/lib/report.py" --work "$W" > "$TMP/report.out" || fail "report failed on test ledgers"
 
+echo "== 11d. early stop: a stop, a repair and a kill between the failed attempt and its decision =="
+python3 -I "$HERE/tests/test_retry_policy.py" --driver bash --only smoke > "$TMP/early.out" 2>&1 || { cat "$TMP/early.out"; fail "early-stop cases (bash driver)"; }
+
 echo "== 12. --capabilities =="
-[ "$("$HERE/ralph-looper" --capabilities | paste -sd ' ' -)" = "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced" ] || fail "capabilities"
+[ "$("$HERE/ralph-looper" --capabilities | paste -sd ' ' -)" = "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop" ] || fail "capabilities"
 [ -z "$(git status --porcelain)" ] || fail "repo working tree dirty at the end"
 echo "PASS"

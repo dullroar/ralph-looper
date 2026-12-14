@@ -29,6 +29,8 @@
 # runs the gate, scope, secret and merge checks now. A failed check uses no attempt and the step stays
 # open. -ReconcileStatus shows the state, also after a conflict or an interruption.
 # Exit codes of -Reconcile: 0 done, 2 bad arguments, 3 a loop runs, 11 refused or a check failed.
+# After a failed attempt, lib/retry.py decides if a retry can help. If not, the driver blocks the step at once,
+# records the disposition `escalated` with a reason, and prints `NEEDS ORCHESTRATOR: <step>: <reason>`.
 # Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked (also an amended or held step),
 #             12 waiting for operator, 75 usage limit (handoff).
 #Requires -Version 7.0
@@ -50,7 +52,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if ($Capabilities) {
-    'step-agent', 'operator-step', 'script-step', 'local-agent', 'gate-from-plan-branch', 'touches-enforced' | ForEach-Object { Write-Output $_ }
+    'step-agent', 'operator-step', 'script-step', 'local-agent', 'gate-from-plan-branch', 'touches-enforced', 'early-stop' | ForEach-Object { Write-Output $_ }
     exit 0
 }
 if (-not $Plan) { Write-Error 'ralph-looper: -Plan is required'; exit 2 }
@@ -60,6 +62,8 @@ if ($Agent -notin 'claude', 'codex', 'copilot', 'local') { Write-Error "ralph-lo
 $Here = Split-Path -Parent $PSCommandPath
 $Pick = Join-Path $Here 'lib/pick_step.py'
 $Usage = Join-Path $Here 'lib/usage.py'
+$Retry = Join-Path $Here 'lib/retry.py'
+$Evidence = Join-Path $Here 'lib/evidence.py'
 $Py = (Get-Command python -ErrorAction SilentlyContinue) ?? (Get-Command python3 -ErrorAction SilentlyContinue)
 if (-not $Py) { Write-Error 'ralph-looper: python not found on PATH'; exit 2 }
 $Py = $Py.Source
@@ -271,7 +275,7 @@ function Write-Start([hashtable]$a) {
     $a.Launched = $true
     $a.Id = "$(& $Py -I $Usage --record start --ledger $Ledger --step $a.Sid --route $a.Route --attempt $a.Number 2>$null)".Trim()
 }
-function Write-Outcome([hashtable]$a, [string]$stage, [string]$disposition) {
+function Write-Outcome([hashtable]$a, [string]$stage, [string]$disposition, [string]$reason = '') {
     $list = @('--record', 'outcome', '--ledger', $Ledger, '--step', $a.Sid, '--route', $a.Route, '--attempt', $a.Number,
         '--launched', "$($a.Launched)".ToLowerInvariant(), '--stage', $stage, '--disposition', $disposition, '--gate', $a.Gate,
         '--elapsed', [int][Math]::Floor($a.Clock.Elapsed.TotalSeconds))
@@ -280,6 +284,7 @@ function Write-Outcome([hashtable]$a, [string]$stage, [string]$disposition) {
     if ($null -ne $a.GateExit) { $list += @('--gate-exit', $a.GateExit, '--gate-timeout', "$($a.GateTimeout)".ToLowerInvariant()) }
     if ($a.ChangedKeys) { $list += @('--changed-keys', $a.ChangedKeys) }
     if ($a.MergedHead) { $list += @('--merged-head', $a.MergedHead) }
+    if ($reason) { $list += @('--reason', $reason) }
     & $Py -I $Usage @list *> $null
 }
 # Run the gate in $cwd. Sets Gate, GateExit and GateTimeout. Returns $true if it passed.
@@ -316,21 +321,44 @@ function Write-ScriptLedger([string]$sid, [int]$rc, [int]$secs, [string]$tier, [
     Add-Content -Path $Ledger -Value ($rec | ConvertTo-Json -Compress)
 }
 
-# Count a failed attempt. Block the step after MaxAttempts.
-function Register-Failure([string]$sid, [int]$attempts, [System.Collections.Generic.List[string]]$buf, [string]$message) {
+# Apply a saved decision "VERDICT REASON ATTEMPT" of lib/retry.py. It sets the attempt count, blocks the step
+# after a stop or after MaxAttempts, and keeps the failed attempt for the next decision. Safe to run again after a kill.
+function Complete-Failure([string]$sid, [string]$line, [System.Collections.Generic.List[string]]$buf) {
+    $verdict, $reason, $n = $line -split ' '
+    $n = [int]$n
+    Set-Content (Join-Path $Work "attempts/$sid") $n; Set-Content (Join-Path $Work "results/$sid") 'fail'
+    $why = ''
+    if ($verdict -eq 'stop') { $why = $reason } elseif ($n -ge $MaxAttempts) { $why = "after $MaxAttempts attempts" }
+    if ($why) {
+        $rel = Get-StepRel $sid
+        Invoke-Pick set (Join-Path $PWT $rel) status blocked
+        With-Lock (Join-Path $Work 'merge.lock') { git -C $PWT add -- $rel; git -C $PWT commit -q -m "plan($Plan): $sid blocked: $why" } | Out-Null
+        $buf.Add("result: $sid marked blocked")
+        if ($verdict -eq 'stop') { $buf.Add("NEEDS ORCHESTRATOR: ${sid}: $reason (see Resume notes and logs/gate-$sid.out)") }
+    }
+    & $Py -I $Retry settle $Work $sid | Out-Null
+}
+
+# Write the outcome record of a failed attempt and decide if a retry can help (lib/retry.py). The decision is saved
+# before it is applied, so a kill does not lose it. It reads the variables of Invoke-Step.
+function Register-Failure([string]$stage, [string]$message) {
     if ($VerifyOnly) {   # no worker ran: no attempt, and the step stays open
+        Write-Outcome $a $stage 'failed'
         Set-Content (Join-Path $Work "results/$sid") 'fail'
         $buf.Add("result: $message (verify only: no attempt used)")
         return
     }
-    Set-Content (Join-Path $Work "attempts/$sid") ($attempts + 1); Set-Content (Join-Path $Work "results/$sid") 'fail'
+    $ra = @('failed', $Work, $sid, '--attempt', ($attempts + 1), '--timeout', "$($a.WorkerTimeout)".ToLowerInvariant(), '--route', $exe, '--base', $startRev)
+    # An empty value is left out: older PowerShell 7 builds drop an empty argument.
+    if ($treeBefore) { $ra += @('--tree-before', $treeBefore) }
+    if ($treeAfter) { $ra += @('--tree-after', $treeAfter) }
+    if ($exe -ne 'script') { $ra += @('--output', $out) }
+    $line = "$(& $Py -I $Retry @ra 2>$null)".Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $line) { $line = "retry - $($attempts + 1)" }
+    $verdict, $reason, $number = $line -split ' '
+    if ($verdict -eq 'stop') { Write-Outcome $a $stage 'escalated' $reason } else { Write-Outcome $a $stage 'failed' }
     $buf.Add("result: $message")
-    if (($attempts + 1) -ge $MaxAttempts) {
-        $rel = Get-StepRel $sid
-        Invoke-Pick set (Join-Path $PWT $rel) status blocked
-        With-Lock (Join-Path $Work 'merge.lock') { git -C $PWT add -- $rel; git -C $PWT commit -q -m "plan($Plan): $sid blocked after $MaxAttempts attempts" }
-        $buf.Add("result: $sid marked blocked")
-    }
+    Complete-Failure $sid $line $buf
 }
 
 # ---- operator step: no agent. Run the gate in a fresh worktree. A failed gate is not an attempt. ----
@@ -386,12 +414,24 @@ function Invoke-Step([string]$sid) {
         if (-not $startRev) { $startRev = "$(git -C $RepoRoot merge-base $br $Branch 2>$null)".Trim() }
     } else { $startRev = if ($Checked) { $Checked } else { (git -C $RepoRoot rev-parse $Branch).Trim() } }
     $a = New-Attempt $sid $Agent $attempts
+    $treeBefore = ''; $treeAfter = ''; $out = ''
     if (-not (Save-Spec $startRev $rel $spec)) { Write-Outcome $a 'setup' 'failed'; Set-Content $res 'fail'; "result: $sid has no step file at the plan commit $startRev"; return }
     if ($VerifyOnly) {   # reconciled work: the checks only, no worker
         $exe = 'reconcile'; $model = 'no-worker'; $rc = 'none'; $a.Route = $exe
         $sfile = Join-Path $swt $rel
         $buf.Add("verifying step $sid (reconciled work, no worker)")
         Invoke-Verify; return
+    }
+    # A decision that an earlier run saved and did not apply (a kill between the failed attempt and its end).
+    $pend = "$(& $Py -I $Retry pending $Work $sid 2>$null)".Trim()
+    if ($LASTEXITCODE -eq 0 -and $pend) {
+        if (Test-Path $swt) {
+            $buf.Add("recovering the decision of step ${sid}: $pend")
+            $pv, $pr, $pn = $pend -split ' '
+            Complete-Failure $sid $pend $buf
+            if ($pv -eq 'stop' -or [int]$pn -ge $MaxAttempts) { $buf -join "`n"; return }
+            $attempts = [int]$pn; $a.Number = $attempts + 1
+        } else { Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "retry/$sid.pending") }
     }
     $fmAgent = Get-Field $spec 'agent'; $fallback = Get-Field $spec 'fallback'
     $exe = if ($fmAgent) { $fmAgent } else { $Agent }
@@ -418,6 +458,7 @@ function Invoke-Step([string]$sid) {
     $stamp = Get-Date -Format 'yyyyMMddTHHmmss'
     $out = Join-Path $Work "logs/$sid-$stamp.json"
     $headBefore = (git -C $swt rev-parse HEAD).Trim()
+    $treeBefore = "$(& $Py -I $Evidence tree $swt 2>$null)".Trim()
     $t0 = Get-Date
     if ($exe -eq 'script') {
         # ---- script step: a deterministic command. No model call. ----
@@ -426,6 +467,7 @@ function Invoke-Step([string]$sid) {
         if ($runCmd) { $rc = Invoke-Shell $runCmd $swt $out $StepTimeoutMin; $a.WorkerTimeout = $script:TimedOut }
         else { Set-Content "$out.err" 'script step has no run: command'; $rc = 2 }
         $a.WorkerExit = $rc
+        $treeAfter = "$(& $Py -I $Evidence tree $swt 2>$null)".Trim()
         $secs = [int]((Get-Date) - $t0).TotalSeconds
         Write-ScriptLedger $sid $rc $secs $tier ($attempts + 1) $a.Id
         $buf.Add("--- usage: step=$sid agent=script ---"); $buf.Add("time: ${secs}s  exit_code: $rc"); $buf.Add('cost: usd=0 (no model)')
@@ -440,6 +482,7 @@ function Invoke-Step([string]$sid) {
             $rc = Invoke-Timed $spec2.Exe $spec2.Args $swt $(if ($spec2.Stdin) { $promptText } else { '' }) $out "$out.err" $StepTimeoutMin
         }
         $a.WorkerExit = $rc; $a.WorkerTimeout = $script:TimedOut
+        $treeAfter = "$(& $Py -I $Evidence tree $swt 2>$null)".Trim()
         $secs = [int]((Get-Date) - $t0).TotalSeconds
         $ublock = & $Py -I $Usage --agent $exe --out $out --ledger $Ledger --rc $rc --seconds $secs --step $sid --tier $tier --model $model --effort $effort --route $exe --attempt ($attempts + 1) --head-before $headBefore --cwd $swt --attempt-id "$($a.Id)"
         $buf.Add(($ublock -join "`n"))
@@ -455,25 +498,22 @@ function Invoke-Verify {
     $changed = @(Invoke-Pick same $spec $sfile)
     if ($LASTEXITCODE -ne 0) {
         $a.ChangedKeys = @($changed | Where-Object { $_ }) -join ','
-        Write-Outcome $a 'contract' 'failed'
-        Register-Failure $sid $attempts $buf "$sid changed its own gate or scope (keys: $(($changed | Where-Object { $_ }) -join ', '))"
+        Register-Failure 'contract' "$sid changed its own gate or scope (keys: $(($changed | Where-Object { $_ }) -join ', '))"
         $buf -join "`n"; return
     }
     $gate = Get-Field $spec 'gate'
     $gateOk = Test-Gate $a $gate $swt
     if (-not $VerifyOnly) { & $Py -I $Usage --record-gate $a.Gate --ledger $Ledger --step $sid --route $exe --attempt ($attempts + 1) --attempt-id "$($a.Id)" *> $null }
     if (-not $gateOk) {
-        Write-Outcome $a 'gate' 'failed'
         $how = if ($a.GateTimeout) { 'timeout' } elseif ($null -ne $a.GateExit) { "exit $($a.GateExit)" } else { 'exit none' }
-        Register-Failure $sid $attempts $buf "$sid gate FAILED (gate $how, worker exit $rc, attempt $($attempts + 1)/$MaxAttempts; see logs/gate-$sid.out)"
+        Register-Failure 'gate' "$sid gate FAILED (gate $how, worker exit $rc, attempt $($attempts + 1)/$MaxAttempts; see logs/gate-$sid.out)"
         $buf -join "`n"; return
     }
     $scopeErr = Join-Path $Work "logs/scope-$sid.out"
     $allowed = @(& $Py -I $Pick scope $swt $startRev $spec $rel 2> $scopeErr)
     if ($LASTEXITCODE -ne 0) {
         $bad = @(Get-Content $scopeErr | ForEach-Object { $_ -replace '^outside touches: ', '' }) -join ' '
-        Write-Outcome $a 'scope' 'failed'
-        Register-Failure $sid $attempts $buf "$sid changed files outside touches: $bad"
+        Register-Failure 'scope' "$sid changed files outside touches: $bad"
         $buf -join "`n"; return
     }
     Invoke-Pick set $sfile status done
@@ -495,8 +535,7 @@ function Invoke-Verify {
     if ($guardRc -eq 0) { & $Py -I $guard --root $swt --range "$startRev..HEAD" *>> $guardOut; $guardRc = $LASTEXITCODE }
     if ($guardRc -ne 0) {
         git -C $swt reset -q --hard $startRev; git -C $swt clean -qfd
-        Write-Outcome $a 'secret-guard' 'failed'
-        Register-Failure $sid $attempts $buf "$sid secret guard FAILED (see logs/secret-guard-$sid.out)"
+        Register-Failure 'secret-guard' "$sid secret guard FAILED (see logs/secret-guard-$sid.out)"
         $buf -join "`n"; return
     }
     git -C $swt commit -q -m "plan($Plan): $sid done"
@@ -505,6 +544,7 @@ function Invoke-Verify {
         Write-Merge $a $head $startRev
         Remove-StepWorktree $sid
         Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "attempts/$sid")
+        & $Py -I $Retry forget $Work $sid | Out-Null
         Set-Content $res 'done'; $buf.Add("result: $sid done (gate passed, merged into $Branch)")
     } else {
         Write-Outcome $a 'merge' 'failed'
