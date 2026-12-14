@@ -1,6 +1,6 @@
 ---
 id: 03b-early-stop
-status: pending
+status: done
 depends_on: [03-evidence]
 touches:
   - ralph-looper
@@ -15,9 +15,9 @@ touches:
   - tests/run-pwsh.sh
 lane: none
 gate: python3 tests/test_retry_policy.py && python3 tests/test_report.py && bash tests/run.sh && command -v pwsh && bash tests/run-pwsh.sh && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-14T23:36:21Z"
+evidence: gate passed 2026-12-14 (driver-verified)
 ---
 
 # Stop a retry that cannot help and tell the orchestrator at once
