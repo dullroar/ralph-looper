@@ -1,15 +1,15 @@
 ---
 id: 09-own-levels
-status: pending
+status: done
 depends_on: [01-levels]
 touches:
   - test-levels.toml
   - tests/test_levels_parity.py
 lane: none
 gate: python3 -I lib/levels.py validate test-levels.toml && python3 tests/test_levels_parity.py && python3 tests/test_runner_inventory.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-14T23:03:00Z"
+evidence: gate passed 2026-12-14 (driver-verified)
 ---
 
 # Declare the test levels of this repository
@@ -35,4 +35,8 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+Work revision: `7b49756`. The gate passed on it: `lib/levels.py validate` (ok), `tests/test_levels_parity.py` (8 tests ok), `tests/test_runner_inventory.py` (ok), `scripts/check_context.py` (ok).
+
+Skipped checks: the shell suites, the PowerShell suites and the runner groups. They are not in the gate, and this step changes no driver. `pwsh` was absent on the host, so the PowerShell parts of the full level were not run. Remaining risk: the declared full commands were compared with the workflow as text, not run. Next verification: step 20 runs the full level on the plan head.
+
+Note: the `[[contract]]` check is `python3 tests/test_explain_batch.py`, the existing test of `lib/pick_step.py`. No dedicated contract test exists. The owner may name a better one.
