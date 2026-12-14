@@ -40,4 +40,8 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+Worker result: the gate passed at the base revision 2791d4a plus the commit of this step.
+Commands: `python3 tests/test_levels.py` (52 tests, OK) and `python3 scripts/check_context.py` (all checks ok).
+Host Python: 3.12.3 (recorded in `docs/test-levels.md` for assumption A1).
+Decisions: `owed` prints `level=`, `rule=`, `compare_ids=` lines, and `flag=missing-declaration` for a missing file. A `test_level` equal to the rule level reports the rule `test_level`.
+Skipped checks: none. The shell suites and `pwsh` are not part of this step (no driver change).
