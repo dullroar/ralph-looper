@@ -1,15 +1,15 @@
 ---
 id: 09-own-levels
-status: pending
+status: done
 depends_on: [01-levels]
 touches:
   - test-levels.toml
   - tests/test_levels_parity.py
 lane: none
 gate: python3 -I lib/levels.py validate test-levels.toml && python3 tests/test_levels_parity.py && python3 tests/test_runner_inventory.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-14T23:03:00Z"
+evidence: gate passed 2026-12-14 (driver-verified)
 ---
 
 # Declare the test levels of this repository
