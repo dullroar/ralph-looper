@@ -1,0 +1,5 @@
+pass	suite.alpha
+pass	suite.beta[1]
+pass	suite.beta[2]
+fail	suite.gamma
+skip	suite.delta

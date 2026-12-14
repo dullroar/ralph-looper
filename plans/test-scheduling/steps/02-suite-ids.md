@@ -10,7 +10,7 @@ lane: none
 gate: python3 tests/test_suite_ids.py && python3 scripts/check_context.py
 claimed_by: ""
 claimed_at: ""
-evidence: ""
+evidence: "Gate passed on the branch before the commit: python3 tests/test_suite_ids.py (23 tests, OK) and python3 scripts/check_context.py (all ok). Skipped checks: none. Remaining risk: the unittest parser was tested with the Python 3.12 verbose format and a short old-format sample only. Next verification: the driver gate."
 ---
 
 # Read test IDs from three report formats and compare them exactly
