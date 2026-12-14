@@ -1,15 +1,15 @@
 ---
 id: 03-evidence
-status: pending
+status: done
 depends_on: []
 touches:
   - lib/evidence.py
   - tests/test_evidence.py
 lane: none
 gate: python3 tests/test_evidence.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-14T23:03:40Z"
+evidence: gate passed 2026-12-14 (driver-verified)
 ---
 
 # Write evidence records and give the freshness verdict
