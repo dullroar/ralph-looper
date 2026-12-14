@@ -13,8 +13,14 @@ The list has one `status<TAB>id` line for each test occurrence, sorted.
 The statuses are pass, fail, error and skip. An ID that occurs more than one time
 is a duplicate. Each occurrence stays in the list.
 
+`collect unittest-verbose` also checks the rows against the summary that unittest
+prints at the end (`Ran N tests`, then `OK` or `FAILED (failures=F, errors=E, ...)`).
+A test with subtests is one test, as unittest counts it. Each subtest result counts in
+its own status. The report must have exactly one summary. If a count differs, it prints
+one line `inventory does not match the suite summary: ...`, writes no list and exits 2.
+
 Exit codes: 0 equal or only new IDs, 1 a difference that fails, 2 a report that
-cannot be read or has no test."""
+cannot be read, has no test or does not match its summary."""
 import argparse
 import glob
 import hashlib
@@ -29,6 +35,10 @@ class ReportError(Exception):
     """A report cannot be read or has no test."""
 
 
+class SummaryError(ReportError):
+    """The inventory of a verbose unittest report does not match its summary."""
+
+
 def clean_id(text: str) -> str:
     return " ".join(text.split())
 
@@ -40,17 +50,31 @@ _RESULT = re.compile(r"^(?P<head>.*?) \.\.\. ?(?P<status>.*)$")
 _SUB = re.compile(r"^\s+(?P<name>\w+) \((?P<path>[\w.]+)\)(?P<extra>.*?) \.\.\. ?(?P<status>.*)$")
 
 
-def _status_of(word: str):
+def _kind_of(word: str):
+    """The unittest summary count that a result word belongs to, or None for `ok`."""
     word = word.strip()
-    if word == "ok" or word.startswith("expected failure"):
+    if word == "ok":
         return "pass"
-    if word == "FAIL" or word.startswith("unexpected success"):
-        return "fail"
+    if word.startswith("expected failure"):
+        return "expected failures"
+    if word.startswith("unexpected success"):
+        return "unexpected successes"
+    if word == "FAIL":
+        return "failures"
     if word == "ERROR":
-        return "error"
+        return "errors"
     if word.startswith("skipped"):
-        return "skip"
+        return "skipped"
     return None
+
+
+_STATUS_OF_KIND = {"pass": "pass", "expected failures": "pass", "unexpected successes": "fail",
+                   "failures": "fail", "errors": "error", "skipped": "skip"}
+
+
+def _status_of(word: str):
+    kind = _kind_of(word)
+    return _STATUS_OF_KIND[kind] if kind else None
 
 
 def _test_id(name: str, path: str) -> str:
@@ -62,29 +86,37 @@ def parse_unittest_verbose(text: str):
     rows = []
     pending = None  # (id, saw_subtest) of a test line without a status
     header = None  # a docstring test: the second line carries the status
+    tests = 0  # tests as unittest counts them: a test with subtests is one test
+    kinds = {}  # rows for each count of the unittest summary
+
+    def add(kind, tid, is_test=True):
+        nonlocal tests
+        rows.append((_STATUS_OF_KIND[kind], tid))
+        kinds[kind] = kinds.get(kind, 0) + 1
+        tests += is_test
 
     def flush_pending():
         nonlocal pending
         if pending is not None and not pending[1]:
-            rows.append(("error", pending[0]))  # no status and no subtest: unfinished
+            add("errors", pending[0], is_test=False)  # no status and no subtest: unfinished
         pending = None
 
     for line in text.splitlines():
         sub = _SUB.match(line)
         if sub and pending is not None:
-            status = _status_of(sub.group("status"))
-            if status:
+            kind = _kind_of(sub.group("status"))
+            if kind:
                 tid = _test_id(sub.group("name"), sub.group("path"))
                 extra = clean_id(sub.group("extra"))
-                rows.append((status, clean_id(tid + (" " + extra if extra else ""))))
+                add(kind, clean_id(tid + (" " + extra if extra else "")), is_test=False)
                 pending = (pending[0], True)
             continue
         if line.startswith(" "):
             continue
         if header is not None:
             res = _RESULT.match(line)
-            if res and _status_of(res.group("status")):
-                rows.append((_status_of(res.group("status")), header))
+            if res and _kind_of(res.group("status")):
+                add(_kind_of(res.group("status")), header)
                 header = None
                 continue
             header = None
@@ -94,18 +126,67 @@ def parse_unittest_verbose(text: str):
             if head and not head.group("extra").strip():
                 flush_pending()
                 tid = _test_id(head.group("name"), head.group("path"))
-                status = _status_of(res.group("status"))
-                if status:
-                    rows.append((status, tid))
+                kind = _kind_of(res.group("status"))
+                if kind:
+                    add(kind, tid)
                 elif res.group("status").strip() == "":
                     pending = (tid, False)
+                    tests += 1
                 continue
         head = _HEAD.match(line)
         if head and not head.group("extra").strip() and " ... " not in line:
             flush_pending()
             header = _test_id(head.group("name"), head.group("path"))
     flush_pending()
-    return rows
+    return rows, tests, kinds
+
+
+# The summary that unittest prints at the end of a run.
+_RAN = re.compile(r"^Ran (\d+) tests? in ")
+_VERDICT = re.compile(r"^(OK|FAILED)(?: \((.*)\))?$")
+_SUMMARY_KEYS = ("failures", "errors", "skipped", "expected failures", "unexpected successes")
+_MISMATCH = "inventory does not match the suite summary: "
+
+
+def read_summary(text: str):
+    """Return (tests, counts) from the summary, or raise ReportError if it is not exactly one."""
+    lines = text.splitlines()
+    ran = [i for i, line in enumerate(lines) if _RAN.match(line)]
+    if len(ran) != 1:
+        found = "no" if not ran else str(len(ran))
+        raise SummaryError(f"{_MISMATCH}{found} `Ran N tests` line, expected exactly one")
+    index = ran[0] + 1
+    while index < len(lines) and not lines[index].strip():
+        index += 1
+    verdict = _VERDICT.match(lines[index]) if index < len(lines) else None
+    if not verdict:
+        raise SummaryError(f"{_MISMATCH}no OK or FAILED line after `Ran N tests`")
+    counts = dict.fromkeys(_SUMMARY_KEYS, 0)
+    for part in (verdict.group(2) or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        key, _, number = part.rpartition("=")
+        if key not in counts or not number.isdigit():
+            raise SummaryError(f"{_MISMATCH}cannot read `{part}`")
+        counts[key] = int(number)
+    return int(_RAN.match(lines[ran[0]]).group(1)), counts
+
+
+def check_summary(text: str, tests: int, kinds) -> None:
+    """Fail unless the parsed inventory has the tests and counts of the unittest summary.
+
+    A test with subtests is one test, as unittest counts it. A subtest result counts
+    in its own status, as unittest counts it. An unfinished test counts as an error."""
+    ran, counts = read_summary(text)
+    differ = []
+    if tests != ran:
+        differ.append(f"tests parsed {tests}, summary {ran}")
+    for key in _SUMMARY_KEYS:
+        if kinds.get(key, 0) != counts[key]:
+            differ.append(f"{key} parsed {kinds.get(key, 0)}, summary {counts[key]}")
+    if differ:
+        raise SummaryError(_MISMATCH + "; ".join(differ))
 
 
 # ---- JUnit XML -------------------------------------------------------------
@@ -190,7 +271,10 @@ def render(rows) -> str:
 
 def cmd_collect(args) -> int:
     if args.format == "unittest-verbose":
-        rows = parse_unittest_verbose(read_text(args.source))
+        text = read_text(args.source)
+        rows, tests, kinds = parse_unittest_verbose(text)
+        if rows:
+            check_summary(text, tests, kinds)
     elif args.format == "junit":
         rows = parse_junit(args.source)
     else:
@@ -280,6 +364,9 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         return cmd_collect(args) if args.command == "collect" else cmd_compare(args)
+    except SummaryError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     except ReportError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

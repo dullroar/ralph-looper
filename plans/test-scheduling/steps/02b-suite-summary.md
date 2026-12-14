@@ -1,6 +1,6 @@
 ---
 id: 02b-suite-summary
-status: pending
+status: done
 depends_on: [02-suite-ids]
 touches:
   - lib/suite_ids.py
@@ -9,9 +9,9 @@ touches:
   - docs/test-levels.md
 lane: none
 gate: python3 tests/test_suite_ids.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-14T23:38:53Z"
+evidence: gate passed 2026-12-14 (driver-verified)
 ---
 
 # Check a verbose unittest inventory against the summary of the suite
