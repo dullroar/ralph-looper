@@ -1,6 +1,6 @@
 ---
 id: 19-coverage
-status: pending
+status: done
 depends_on: [18-fleet]
 touches:
   - plans/test-scheduling/records/coverage.md
@@ -8,9 +8,9 @@ touches:
   - tests/test_fleet_coverage.py
 lane: none
 gate: python3 tests/test_fleet_coverage.py && python3 plans/test-scheduling/fleet/check_coverage.py && test -s plans/test-scheduling/records/coverage.md && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T17:58:28Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Account for each repository of the owner inventory
