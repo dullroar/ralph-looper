@@ -239,6 +239,6 @@ echo "== 11f. regression checkpoints, acceptance and --check (tests/test_checkpo
 python3 -I "$HERE/tests/test_checkpoint.py" --driver bash > "$TMP/checkpoint.out" 2>&1 || { cat "$TMP/checkpoint.out"; fail "checkpoint cases (bash driver)"; }
 
 echo "== 12. --capabilities =="
-[ "$("$HERE/ralph-looper" --capabilities | paste -sd ' ' -)" = "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop evidence-records test-levels checkpoints" ] || fail "capabilities"
+[ "$("$HERE/ralph-looper" --capabilities | paste -sd ' ' -)" = "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop evidence-records test-levels checkpoints exclusive-checks" ] || fail "capabilities"
 [ -z "$(git status --porcelain)" ] || fail "repo working tree dirty at the end"
 echo "PASS"

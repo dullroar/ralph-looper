@@ -8,18 +8,33 @@ Usage:
   levels.py owed FILE [--test-level regression|full] PATH...
   levels.py digest FILE
   levels.py show FILE LEVEL
+  levels.py exclusive-gates REPO COMMIT PLAN
 
-Exit codes: 0 = ok, 1 = invalid declaration, 2 = file cannot be read or bad usage.
+exclusive-gates is the check of the drivers before a dispatch with more than one job (design: "Concurrency and
+timed tests"). It reads test-levels.toml and the step files of PLAN at COMMIT. A step that is not done and has a gate
+with a command of a level that has `exclusive = true` is refused: the tool prints the step, the command and the
+correction, and exits 1. This module also has HostLock, the lock for exclusive checks (exclusive.lock in the runtime root).
+
+Exit codes: 0 = ok, 1 = invalid declaration or refused gate, 2 = file cannot be read or bad usage.
 Needs Python 3.11 or later (tomllib). Uses the path rules of pick_step.py.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pick_step  # noqa: E402
@@ -159,6 +174,101 @@ def commands_digest(level: dict) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+LOCK_NAME = "exclusive.lock"
+SEPARATOR = r"(?:&&|\|\||;|\|)"
+
+
+def runtime_root(work) -> Path:
+    """The runtime root (RALPH_WORK) of a work directory <root>/<repo>/<plan>."""
+    return Path(work).resolve().parent.parent
+
+
+class HostLock:
+    """The lock for exclusive checks: one holder for the host. The operating system frees it when the holder ends,
+    also after kill -9. Child processes do not inherit it (the descriptor is not inheritable). Use as a context
+    manager. `wait_ms` is the time that the wait took."""
+
+    def __init__(self, root, poll: float = 0.2):
+        self.path = Path(root) / LOCK_NAME
+        self.poll = poll
+        self.fd = None
+        self.wait_ms = 0
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+        start = time.monotonic()
+        while True:
+            try:
+                if fcntl:
+                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                else:
+                    msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                time.sleep(self.poll)
+        self.wait_ms = int((time.monotonic() - start) * 1000)
+        return self
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            os.close(self.fd)   # closing releases the lock
+            self.fd = None
+
+
+def normal(text: str) -> str:
+    return " ".join(text.split())
+
+
+def exclusive_commands(data: dict) -> list[tuple[str, str]]:
+    """(command, level) for each command of a level with exclusive = true."""
+    return [(normal(c), name) for name in DECLARED if data["levels"].get(name, {}).get("exclusive")
+            for c in data["levels"][name]["commands"]]
+
+
+def gate_clashes(data: dict, gates: dict[str, str]) -> list[tuple[str, str, str]]:
+    """(step, command, level) for each gate in GATES that runs a command of an exclusive level.
+
+    A command matches when it is a whole command of the gate: between the start, the end or one of && || ; |."""
+    found = []
+    for sid, gate in sorted(gates.items()):
+        text = normal(gate)
+        for command, name in exclusive_commands(data):
+            if re.search(rf"(?:^|{SEPARATOR})\s*{re.escape(command)}\s*(?:$|{SEPARATOR})", text):
+                found.append((sid, command, name))
+    return found
+
+
+def git_text(repo: str, *args: str):
+    run = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, encoding="utf-8")
+    return run.stdout if run.returncode == 0 else None
+
+
+def cmd_exclusive_gates(repo: str, commit: str, plan: str) -> int:
+    raw = git_text(repo, "show", f"{commit}:{DECLARATION}")
+    if raw is None:
+        return 0   # a target without the declaration has no exclusive level
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="levels-gates-") as tmp:
+        file = Path(tmp) / DECLARATION
+        file.write_text(raw, encoding="utf-8")
+        data = load_or_exit(file)
+    if isinstance(data, int):
+        return data
+    gates = {}
+    for name in (git_text(repo, "ls-tree", "--name-only", commit, f"plans/{plan}/steps/") or "").split():
+        text = git_text(repo, "show", f"{commit}:{name}")
+        meta = pick_step.parse(text or "")
+        if meta.get("status") != "done" and meta.get("gate") and meta.get("agent") not in ("operator", "script"):
+            gates[Path(name).stem] = meta["gate"]
+    clashes = gate_clashes(data, gates)
+    for sid, command, level in clashes:
+        print(f"levels: step {sid}: the gate runs '{command}', a command of the exclusive level '{level}'. "
+              "More than one job runs steps at the same time, so a timed check in a gate has no quiet host. "
+              f"Move the command to a level of {DECLARATION} (the driver runs it alone), or run the plan with jobs 1.")
+    return 1 if clashes else 0
+
+
 def cmd_owed(file: Path, args: list[str]) -> int:
     test_level = None
     if args[:1] == ["--test-level"]:
@@ -197,6 +307,11 @@ def load_or_exit(file: Path):
 
 
 def main(argv: list[str]) -> int:
+    if argv[1:2] == ["exclusive-gates"]:
+        if len(argv) != 5:
+            print(__doc__, file=sys.stderr)
+            return 2
+        return cmd_exclusive_gates(*argv[2:5])
     if len(argv) < 3 or argv[1] not in ("validate", "owed", "digest", "show"):
         print(__doc__, file=sys.stderr)
         return 2
