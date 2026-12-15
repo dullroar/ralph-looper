@@ -7,6 +7,7 @@ touches:
   - tests/test_schedule_replay.py
   - scripts/run_runner_tests.py
   - tests/test_long_run.py
+  - tests/test_target_preflight.py
   - docs/orchestration.md
 lane: none
 gate: python3 tests/test_schedule_replay.py && RUNBOOK_DRIVER=pwsh python3 tests/test_schedule_replay.py && python3 scripts/run_runner_tests.py default && python3 scripts/run_runner_tests.py long-run && test -s plans/test-scheduling/records/replay.md && python3 scripts/check_context.py
@@ -44,6 +45,8 @@ Orchestrator decisions (2026-12-14, after attempt 2; the record of attempt 1 fou
 - `docs/orchestration.md`: if its example `04-close` describes 3 launches, make it say what the stop rule does now. Change nothing else there.
 - Criterion 10: the old runner gives 25 launches, not 23 (case 9 is 4). Criterion 3: 9 changes, 9 of 9. The orchestrator corrected `plan.md`. Record the measured values. They are not open differences now.
 - The gate now also runs the `long-run` group.
+
+Orchestrator decision 2 (2026-12-14, after the `default` group ran): `tests/test_target_preflight.py`, `test_a_passing_result_is_used_again_for_equal_inputs`, second run: expect exit 11, not 10. The cause is not the missing declaration (that NOTICE line does not change the exit code). The first run launches `01-a` two times with no change, so the stop rule of step 03b blocks it. The second run then finds the step blocked and exits 11 without a launch. Change only that expected exit code, with a comment that names the rule. Keep the check count (1): it is the point of the test. Then run the `default` and the `long-run` groups to the end, then the whole gate.
 
 ## Done when
 
