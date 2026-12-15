@@ -31,6 +31,9 @@ Write `lib/checkpoint.py` for the decisions. Change both drivers in one commit t
 
 Test both driver entry points with a fake agent: `regression_every` of 0, 1 and 4; a break at the first, a middle and the last merge of a batch; a restart after a failed checkpoint; a repair step that the orchestrator adds, then a pass; acceptance with a fresh record (no second run); acceptance after a new commit on the plan branch (stale, runs again); a target without the file (today's behavior and the notice); `kill -9` during a checkpoint, then a restart.
 
+
+Worker note (orchestrator, 2026-12-14): `pwsh` 7.7.1 is on the path of this run. Check it with `which pwsh` or `pwsh --version`, not with `command -v pwsh`: the builtin `command` is not on the agent allowlist, and a compound command that contains it is refused as a whole. The driver runs the gate, `command -v pwsh` included.
+
 ## Do not change
 
 A checkpoint never changes a step status, an attempt count or the plan branch. The gate.

@@ -31,6 +31,9 @@ Implement the section "Concurrency and timed tests" of the [design](../design.md
 
 Test with two drivers on two scratch targets that start an exclusive check at the same time: the records must show no overlap. Test a killed holder, a fan-out wave of two children (`lib/fanout.py run --jobs 2`) and the refusal before dispatch, each with a clean control.
 
+
+Worker note (orchestrator, 2026-12-14): `pwsh` 7.7.1 is on the path of this run. Check it with `which pwsh` or `pwsh --version`, not with `command -v pwsh`: the builtin `command` is not on the agent allowlist, and a compound command that contains it is refused as a whole. The driver runs the gate, `command -v pwsh` included.
+
 ## Do not change
 
 `lane` keeps its meaning. A step gate that is not exclusive runs as today. The gate.

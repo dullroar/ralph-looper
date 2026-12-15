@@ -25,6 +25,9 @@ Update `memory/test-ci-efficiency.md` with what the pilot and the fleet taught, 
 
 The gate is the full level of this repository, written by hand, because a stable runner checkout drives this plan. After this step the operator archives the plan and publishes it. Hosted CI on the pull request head is the release gate.
 
+
+Worker note (orchestrator, 2026-12-14): `pwsh` 7.7.1 is on the path of this run. Check it with `which pwsh` or `pwsh --version`, not with `command -v pwsh`: the builtin `command` is not on the agent allowlist, and a compound command that contains it is refused as a whole. The driver runs the gate, `command -v pwsh` included.
+
 ## Do not change
 
 No test, group or workflow. The gate.

@@ -68,7 +68,7 @@ A stable runner checkout drives this plan, so the old driver runs these gates. T
 
 ## Start and resume
 
-Choose a host with Git, Bash, Python 3.11 or later, PowerShell 7 (`pwsh`) and the pinned controls. `pwsh` was not on the path of the development host on 2026-12-14. The PowerShell test harness exits 0 without it, so the driver gates require it with `command -v pwsh`.
+Choose a host with Git, Bash, Python 3.11 or later, PowerShell 7 (`pwsh`) and the pinned controls. `pwsh` was not on the default path of the development host on 2026-12-14. The launcher of this run puts PowerShell 7.7.1 on the path, so it is there for workers and gates. The PowerShell test harness exits 0 without it, so the driver gates require it with `command -v pwsh`. Workers: the agent allowlist does not have the shell builtin `command`, and a compound command that contains it is refused as a whole. Check with `which pwsh` or `pwsh --version`. Do not report a step as blocked because `pwsh` is missing without that check.
 
 ```bash
 command -v pwsh
