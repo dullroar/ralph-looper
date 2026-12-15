@@ -1,6 +1,6 @@
 ---
 id: 02c-suite-locals
-status: pending
+status: done
 depends_on: [02b-suite-summary]
 touches:
   - lib/suite_ids.py
@@ -9,9 +9,9 @@ touches:
   - docs/test-levels.md
 lane: none
 gate: python3 tests/test_suite_ids.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T00:36:04Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Read generated test IDs and class-level records exactly
