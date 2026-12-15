@@ -43,4 +43,11 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+Work done (the driver records the verified status):
+
+- `lib/contracts.py` (new): `owed`, `run`, `status`. `lib/checkpoint.py`: mode `contract` (producer check, then owed records) and the block in `acceptance`. `lib/fanout.py`: `check_acceptance` in `verify`.
+- Fix found on the way: the `EVIDENCE` pattern of `lib/fanout.py` did not accept `at tree <sha>` that the drivers write since step 04. Seven existing tests of `tests/test_fanout.py` failed before this change. The pattern now accepts it.
+- Gate commands run, all pass: `test_contracts.py` (11 tests), `test_checkpoint.py` (bash and pwsh), `test_evidence.py` (21 tests), `test_fanout.py` (14 tests), `scripts/check_context.py`.
+- Design choice: an owed record names the commit of the step. A discharge covers each owed commit that is an ancestor of the candidate. This keeps the record valid after later merges change the tree.
+- Skipped check: the fixture copies of the consumer rules cite `scripts/check_plan.py` of this repository (commit 3b5545126eb4f1a8670bdb208d27c1c4009acbe8). The checkouts of `repo-template` and `deterministic-controls` were not reachable, so their own commits are not cited. Remaining risk: a consumer copy that differs. Next verification: compare `REQUIRED` in each consumer with the fixture when the pilot child runs.
+- Not done (outside `touches`): the drivers do not call `checkpoint.py contract` yet, and `test-levels.toml` still names `tests/test_explain_batch.py` as the check of `step-front-matter`. The step text says that the drivers do not change here.
