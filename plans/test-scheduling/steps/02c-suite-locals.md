@@ -11,7 +11,7 @@ lane: none
 gate: python3 tests/test_suite_ids.py && python3 scripts/check_context.py
 claimed_by: ""
 claimed_at: ""
-evidence: ""
+evidence: "Gate passed on Python 3.12.3: python3 tests/test_suite_ids.py (38 tests OK) and python3 scripts/check_context.py (all ok). Fixtures are real `python3 -m unittest -v` output. Skipped check: Python 3.11 was not run; the 3.11 and 3.12 suite.py handle fixture records the same way (addSkip or addError on an _ErrorHolder, no startTest). Remaining risk: a 3.11 print format difference. Next verification: run the fixtures with python3.11 where it exists."
 ---
 
 # Read generated test IDs and class-level records exactly

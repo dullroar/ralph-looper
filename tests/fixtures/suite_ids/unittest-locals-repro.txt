@@ -1,0 +1,9 @@
+test_x (test_repro.make.<locals>.Gen.test_x) ... ok
+test_plain (test_repro.Plain.test_plain) ... ok
+test_a (test_repro.SkipDeco.test_a) ... skipped 'decorated'
+setUpClass (test_repro.SkipSetup) ... skipped 'no backend'
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.000s
+
+OK (skipped=2)
