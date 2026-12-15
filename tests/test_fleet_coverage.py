@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test plans/test-scheduling/fleet/check_coverage.py with synthetic inventories.
+"""Test plans/archive/test-scheduling/fleet/check_coverage.py with synthetic inventories.
 
 Run me when: you change the coverage checker or the shape of the operator data.
 """
@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("check_coverage", ROOT / "plans/test-scheduling/fleet/check_coverage.py")
+SPEC = importlib.util.spec_from_file_location("check_coverage", ROOT / "plans/archive/test-scheduling/fleet/check_coverage.py")
 cc = importlib.util.module_from_spec(SPEC)
 sys.modules["check_coverage"] = cc
 SPEC.loader.exec_module(cc)

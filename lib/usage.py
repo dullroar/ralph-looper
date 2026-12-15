@@ -38,7 +38,7 @@ notice line), 1 = invalid (it prints the reasons).
        usage.py --escalate --repo REPO --commit SHA --work DIR --plan P --step ID --cwd STEPDIR --step-file REL
                 [--test-level regression|full] [--shell bash|pwsh] [--default-timeout MIN] [--peers ID,ID]
                 [--route R] [--attempt N] [--attempt-id ID]
-The mode --escalate runs the owed level before a merge (design: plans/test-scheduling/design.md). It reads the declaration
+The mode --escalate runs the owed level before a merge (design: plans/archive/test-scheduling/design.md). It reads the declaration
 from the plan commit SHA and never from STEPDIR. It decides the owed level (lib/levels.py) from the changed paths of
 STEPDIR and from --test-level. If the step owes only the focused level, it prints nothing and exits 0. Else it runs
 the commands of the level in STEPDIR, with the timeout of the level, writes logs/check-<step>-<level>.out in DIR and

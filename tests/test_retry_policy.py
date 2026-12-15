@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run me when: I changed lib/retry.py, the retry code of ralph-looper or ralph-looper.ps1, or tests/fake-agent.sh.
 
-Tests the stop rules for retries (design: plans/test-scheduling/design.md, "Stop rules for retries").
+Tests the stop rules for retries (design: plans/archive/test-scheduling/design.md, "Stop rules for retries").
   1. The decision of lib/retry.py: each rule, with a clean control. No driver, no Git.
   2. The saved state: a decision that survives a kill, and an old work directory without the new files.
   3. Both drivers (bash and PowerShell) with a fake agent. For each case it counts the worker launches.

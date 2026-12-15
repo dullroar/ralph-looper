@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run me when: you write or read evidence records, or ask if the evidence of a plan head is fresh.
 
-Evidence records and the freshness verdict (design: plans/test-scheduling/design.md).
+Evidence records and the freshness verdict (design: plans/archive/test-scheduling/design.md).
 
   evidence.py tree WORKTREE
   evidence.py record WORK [--json FILE]        (record JSON on stdin without --json)

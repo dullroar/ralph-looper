@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run me when: you change a tool in plans/test-scheduling/pilot/ (audit.py, measure.py, probe.py or common.py).
+"""Run me when: you change a tool in plans/archive/test-scheduling/pilot/ (audit.py, measure.py, probe.py or common.py).
 
 Tests the three pilot tools against a scratch target with a small unittest suite, a shared fixture and a workflow file.
 No model, no network, no credential. Needs git, bash, flock, python3 and the driver `ralph-looper` of this checkout.
@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
-PILOT = HERE / "plans" / "test-scheduling" / "pilot"
+PILOT = HERE / "plans" / "archive" / "test-scheduling" / "pilot"
 IDENT = dict(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
 
 FILES = {

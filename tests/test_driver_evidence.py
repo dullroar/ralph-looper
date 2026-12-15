@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run me when: I changed the evidence records or the gate time of ralph-looper, ralph-looper.ps1 or lib/usage.py.
 
-Tests that both drivers record each driver gate (design: plans/test-scheduling/design.md, "Evidence records").
+Tests that both drivers record each driver gate (design: plans/archive/test-scheduling/design.md, "Evidence records").
 Scratch repositories, a fake agent, no model, no network. For each driver it runs these cases and counts the records:
 
   pass         one record (kind gate, level focused, result pass, exact), the step evidence names the tree,

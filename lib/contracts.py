@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run me when: a step changed a path of a `[[contract]]` rule and the consumers must run their checks, or you want to
-know which contract checks are owed (design: plans/test-scheduling/design.md, "Cross-repository contracts").
+know which contract checks are owed (design: plans/archive/test-scheduling/design.md, "Cross-repository contracts").
 
 Usage:
   contracts.py owed   REPO PLAN WORK COMMIT --base BASE   write one owed record for each consumer of each rule

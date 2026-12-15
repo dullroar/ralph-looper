@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run me when: you must decide or run a regression checkpoint, the acceptance run or a manual check on the plan head.
 
-Regression checkpoints, acceptance and `--check` for both drivers (design: plans/test-scheduling/design.md,
+Regression checkpoints, acceptance and `--check` for both drivers (design: plans/archive/test-scheduling/design.md,
 "The schedule"). The driver holds its lock and no worker runs when it calls this tool.
 
 Usage:

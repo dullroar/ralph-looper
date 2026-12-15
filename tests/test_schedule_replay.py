@@ -235,6 +235,7 @@ class Replay(unittest.TestCase):
         cls.tmp = Path(tmp.name)
         cls.new_root = HERE
         # The old runner: the commit that added the plan. Its runner files are the ones of the start of the plan.
+        # The plan was added under plans/test-scheduling/ and archived later; the history keeps that path.
         cls.old_commit = git(HERE, "rev-list", "--reverse", "HEAD", "--", "plans/test-scheduling/plan.md").splitlines()[0]
         cls.old_root = cls.tmp / "old-runner"
         git(HERE, "worktree", "add", "-q", "--detach", str(cls.old_root), cls.old_commit)
@@ -506,7 +507,7 @@ class Replay(unittest.TestCase):
         attempt("s6", 1, "done", 600)                           # the gate failed: no stop
         attempt("s6", 2, "done", 600, merged=True)
         (work / "ledger.jsonl").write_text("".join(json.dumps(r) + "\n" for r in ledger))
-        tool = HERE / "plans" / "test-scheduling" / "tools" / "retry_stats.py"
+        tool = HERE / "plans" / "archive" / "test-scheduling" / "tools" / "retry_stats.py"
         run = subprocess.run([sys.executable, "-I", str(tool), str(root)], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
         out = run.stdout

@@ -3,7 +3,7 @@
 lib/checkpoint.py.
 
 Tests that both drivers run regression checkpoints between batches, accept the plan head with the full level, and run
-`--check` (design: plans/test-scheduling/design.md, "The schedule"). Scratch repositories, a fake agent, no model, no
+`--check` (design: plans/archive/test-scheduling/design.md, "The schedule"). Scratch repositories, a fake agent, no model, no
 network. The level commands (`bash lvl.sh R` and `bash lvl.sh F`) append one word to a counter file: `R<n>` for the
 regression level on a tree with n merged steps, and `F` for the full level. A step that breaks the plan head writes
 `broken.flag`. The cases:

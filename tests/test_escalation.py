@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run me when: I changed the owed check before the merge in ralph-looper, ralph-looper.ps1 or lib/usage.py.
 
-Tests that both drivers run the level that a step owes before the merge (design: plans/test-scheduling/design.md,
+Tests that both drivers run the level that a step owes before the merge (design: plans/archive/test-scheduling/design.md,
 "The schedule"). Scratch repositories, a fake agent, no model, no network. For each driver it runs these cases and counts
 worker launches, gate runs and level runs (the level commands append one word to a counter file):
 

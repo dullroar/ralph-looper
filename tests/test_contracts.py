@@ -2,7 +2,7 @@
 """Run me when: I changed lib/contracts.py, the contract mode or the acceptance block of lib/checkpoint.py, or the step
 front matter that other repositories read (lib/pick_step.py).
 
-Tests the owed and discharged contract checks (design: plans/test-scheduling/design.md, "Cross-repository contracts")
+Tests the owed and discharged contract checks (design: plans/archive/test-scheduling/design.md, "Cross-repository contracts")
 with scratch producer and consumer repositories, and holds the expectations of the consumers of the contract
 `step-front-matter`. No model, no network. Cases:
 

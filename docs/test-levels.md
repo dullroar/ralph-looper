@@ -1,6 +1,6 @@
 # Test levels: the declaration
 
-A target declares its test levels in one file: `test-levels.toml` at the root of the target. The tool `lib/levels.py` checks the file and decides which level a change owes. The design is in `plans/test-scheduling/design.md`.
+A target declares its test levels in one file: `test-levels.toml` at the root of the target. The tool `lib/levels.py` checks the file and decides which level a change owes. The design is in `plans/archive/test-scheduling/design.md`.
 
 ## Levels
 

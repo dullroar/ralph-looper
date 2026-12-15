@@ -2,7 +2,7 @@
 """Run me when: I change the stop rules for retries, or I need to know why a step stopped early.
 
 Decide if another attempt of a step can help. Both drivers call this tool after a failed attempt.
-Design: plans/test-scheduling/design.md, section "Stop rules for retries".
+Design: plans/archive/test-scheduling/design.md, section "Stop rules for retries".
 
   retry.py word FILE
       Print the last STEP-RESULT word of a worker output file: done, partial, blocked or none.
