@@ -1,7 +1,7 @@
 ---
 id: 10-guides
 status: pending
-depends_on: [08-contracts, 09-own-levels]
+depends_on: [08-contracts, 09-own-levels, 02c-suite-locals]
 touches:
   - lib/PROMPT.md
   - docs/planning.md
