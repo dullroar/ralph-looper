@@ -29,7 +29,7 @@ git add -A; git commit -q -m init
 LOOP=(pwsh -NoProfile -File "$HERE/ralph-looper.ps1" -Repo "$R" -Plan pw)
 
 [ "$(pwsh -NoProfile -File "$HERE/ralph-looper.ps1" -Capabilities | paste -sd ' ' -)" = \
-  "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop evidence-records test-levels" ] || fail "capabilities"
+  "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop evidence-records test-levels checkpoints" ] || fail "capabilities"
 
 echo "== 1. agent and script steps done; operator step waits (exit 12) =="
 rc=0; "${LOOP[@]}" > "$TMP/run1.out" 2>&1 || rc=$?
@@ -139,4 +139,6 @@ echo "== 5. early stop: a stop, a repair and a kill between the failed attempt a
 python3 -I "$HERE/tests/test_retry_policy.py" --driver pwsh --only smoke > "$TMP/early.out" 2>&1 || { cat "$TMP/early.out"; fail "early-stop cases (PowerShell driver)"; }
 echo "== 6. the owed level before the merge (tests/test_escalation.py has the cases) =="
 python3 -I "$HERE/tests/test_escalation.py" --driver pwsh > "$TMP/escalation.out" 2>&1 || { cat "$TMP/escalation.out"; fail "owed-level cases (PowerShell driver)"; }
+echo "== 7. regression checkpoints, acceptance and -Check (tests/test_checkpoint.py has the cases) =="
+python3 -I "$HERE/tests/test_checkpoint.py" --driver pwsh > "$TMP/checkpoint.out" 2>&1 || { cat "$TMP/checkpoint.out"; fail "checkpoint cases (PowerShell driver)"; }
 echo "PASS (PowerShell)"
