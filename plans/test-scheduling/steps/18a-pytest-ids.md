@@ -1,6 +1,6 @@
 ---
 id: 18a-pytest-ids
-status: pending
+status: done
 depends_on: [17-owner-go]
 touches:
   - lib/suite_ids.py
@@ -14,9 +14,9 @@ touches:
   - docs/test-levels.md
 lane: none
 gate: python3 tests/test_suite_ids.py && python3 tests/test_levels.py && python3 tests/test_pilot_tools.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T16:15:09Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Read the test IDs of a pytest suite
