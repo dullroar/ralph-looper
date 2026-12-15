@@ -1,7 +1,7 @@
 ---
 id: 15-pilot-run
 status: pending
-depends_on: [14-pilot-seed]
+depends_on: [14-pilot-seed, 14b-pilot-tools-repair]
 touches:
   - plans/test-scheduling/records/pilot.tsv
 lane: none
