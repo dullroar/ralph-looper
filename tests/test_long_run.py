@@ -448,7 +448,8 @@ class LongRun(unittest.TestCase):
             self.assertNotIn("ALL STEPS DONE", out)
         self.assertEqual(t.field("04-close", "status"), "blocked")
         self.assertNotIn("04-close", t.merges())
-        self.assertEqual(t.steps_launched().count("04-close"), 3)
+        # Stop rule of step 03b: no change in the second attempt, so 2 launches.
+        self.assertEqual(t.steps_launched().count("04-close"), 2)
         self.assertNotIn("merged", [r["disposition"] for r in t.outcomes() if r["step"] == "04-close"])
 
     def test_withheld_repair_fails_bash(self) -> None:

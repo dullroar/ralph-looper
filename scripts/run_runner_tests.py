@@ -21,7 +21,8 @@ REQUIRED = {
     "test_resume_amendment.py", "test_review_cycle.py", "test_runbook.py",
     "test_secret_guard.py", "test_target_preflight.py", "test_runner_inventory.py",
 }
-MANUAL = {"test_report.py"}
+MANUAL = {"test_report.py", "test_checkpoint.py", "test_driver_evidence.py",
+          "test_escalation.py"}
 
 
 def inventory(test_dir, special=SPECIAL, required=REQUIRED):
