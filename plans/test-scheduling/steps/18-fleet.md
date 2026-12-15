@@ -1,15 +1,15 @@
 ---
 id: 18-fleet
-status: pending
+status: done
 depends_on: [17-owner-go, 18a-pytest-ids]
 touches:
   - plans/test-scheduling/records/fleet.tsv
 lane: none
 agent: operator
 gate: python3 scripts/check_records.py plans/test-scheduling/records/fleet.tsv --min-rows 1 --columns wave,targets,verified,published,outstanding,verified_on --match 'targets=[0-9]+' --match 'verified=[0-9]+' --match 'published=[0-9]+' --match 'outstanding=[0-9]+' --match 'verified_on=[0-9]{4}-[0-9]{2}-[0-9]{2}'
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: operator
+claimed_at: "2026-12-15T17:55:43Z"
+evidence: gate passed 2026-12-15 (operator step, driver-verified)
 ---
 
 # Run and publish the remaining children in bounded waves
