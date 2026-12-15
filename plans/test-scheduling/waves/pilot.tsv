@@ -1,0 +1,5 @@
+# Wave "pilot" of the test-scheduling plan: the child plan test-levels for the pilot target vips_mcp (see rollout.md, "The pilot").
+# The operator runs it with: --child-env RALPH_RUNNER (the runner checkout that has the tools of pilot/ and the new driver).
+# Run it only after the checks of step 15: the target is on its default branch, clean, and no plan runs there.
+repo	base	child_plan	mode	source	run
+vips_mcp	main	test-levels	seed	seeds/pilot	yes
