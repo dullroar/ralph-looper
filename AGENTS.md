@@ -8,6 +8,9 @@ Files:
 
 - `lib/resume_step.py`: checks retained step worktrees and reconciles an amended step. `lib/target_preflight.py`: runs the plan checker of the target before dispatch.
 - `tests/test_runbook.py`: runs the examples of `docs/orchestration.md`.
+- `test-levels.toml`: the test levels of this repository. `lib/levels.py`: reads and checks the declaration and decides the owed level. See `docs/test-levels.md`.
+- `lib/checkpoint.py`: runs the owed level, the regression checkpoints, acceptance and `--check`. `lib/contracts.py`: owed and discharged contract checks.
+- `lib/evidence.py`: writes evidence records and decides if they are fresh. `lib/retry.py`: decides if a retry can help. `lib/suite_ids.py`: reads test IDs from a test report.
 - `ralph-looper`: the driver script (bash). `ralph-looper.ps1`: the same driver for PowerShell 7 (Windows).
 - `ralph-pusher` and `ralph-pusher.ps1`: push the plan and step branches to a remote for off-machine backup. The user runs them, with the user's credentials. Agents never run them.
 - Keep the bash and PowerShell versions equal in behavior. Change both in the same commit.

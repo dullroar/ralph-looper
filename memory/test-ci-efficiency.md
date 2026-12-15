@@ -23,6 +23,19 @@ These practices apply to this repository as of December 2026.
 - Run `python3 scripts/run_runner_tests.py long-run`, `resume` and `default`,
   plus `bash tests/run.sh`, `bash tests/run-pwsh.sh`, and the PowerShell review
   replay named in the workflow. PowerShell is required for full evidence.
+- Keep a step gate focused: it proves the change of its step. Put a broader
+  suite where `test-levels.toml` says: an owed level before the merge for a
+  sensitive path, a regression checkpoint between batches, and the full level
+  as acceptance of the plan head. Hosted CI stays the release gate. Do not
+  lower a level to save time. See `docs/planning.md` and `docs/test-levels.md`.
+- A pass is bound to its tree, command and declaration (`evidence.jsonl`).
+  A skipped, timed-out, missing or stale result is not a pass. A timed suite
+  is `exclusive`: it never runs in a parallel gate.
+- A worker runs the tests of its step and the gate one time. The driver runs the
+  broader levels. As of 2026-12-14, recorded runs show: 92% of steps merge at
+  the first attempt; a retry after `blocked` or `partial` merged 0 of 18 times;
+  95% of merged attempts took under 24 minutes; plans with broad gates spent
+  24% to 41% of their time in checks after the worker.
 - Keep the distinct controls, plan preflight and runner producers. The
   `runner-tests` aggregate requires explicit success from each producer.
   The merge helper requires the current PR head, current base ancestry and
