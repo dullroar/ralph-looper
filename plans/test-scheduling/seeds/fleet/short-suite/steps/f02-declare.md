@@ -4,6 +4,7 @@ status: pending
 depends_on: [f01-audit]
 touches:
   - test-levels.toml
+  - plans/test-levels/records/audit.md
   - tests/test_levels_parity.py
   - plans/test-levels/records/declare.md
   - plans/test-levels/steps/f02-declare.md
@@ -23,6 +24,7 @@ evidence: ""
 - Find the runner as in `f01-audit`. Check `lib/levels.py`, `lib/checkpoint.py`, `lib/evidence.py` and `lib/suite_ids.py`.
 - `test-levels.toml` (new, at the root): `schema_version = 1` and `[levels.full]` only. The commands are those of the hosted workflow, from the audit. `ids` from the audit. `timeout_minutes`: three times the median, at least 10. `ci_workflow` names the workflow file. A command that runs only in hosted CI goes in `ci_only`, not in `commands`. No `[levels.regression]`. No `[[escalate]]`.
 - `tests/test_levels_parity.py` (new). Standard library only. Do not import runner code. It checks the keys that it uses and compares the commands of the workflow with the full level after the known differences (name each one). Test the comparison with a changed copy in memory: a changed, a new and a removed workflow command. Each one must be found.
+- Report split. If the audit says `report-split: yes`, logs of the suite break the runner report. Keep the same discovery and give the report a buffer that prints after the suite: `python3 -c "import io,sys,unittest; s=io.StringIO(); r=unittest.TextTestRunner(stream=s,verbosity=2).run(unittest.defaultTestLoader.discover('<start dir>', pattern='<pattern>')); sys.stdout.write(s.getvalue()); sys.exit(not r.wasSuccessful())"`, with the environment prefix of the documented command (for example `PYTHONPATH=src`). Do not drop a stream with `2>/dev/null`. Run the audit tool again with that command and replace `plans/test-levels/records/audit.md` with its record. The parity test names this as a known difference from the workflow command.
 - Write `plans/test-levels/records/declare.md` with a `gist` key in the front matter, then these lines. Write a line only after you proved it.
   - `runner-commit: <40-character commit of the runner>`
   - `validator: ok` after `python3 -I <runner>/lib/levels.py validate test-levels.toml` prints `levels: ok`.

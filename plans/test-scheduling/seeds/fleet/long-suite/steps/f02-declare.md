@@ -4,6 +4,7 @@ status: pending
 depends_on: [f01-audit]
 touches:
   - test-levels.toml
+  - plans/test-levels/records/audit.md
   - tests/test_levels_parity.py
   - plans/test-levels/records/declare.md
   - plans/test-levels/steps/f02-declare.md
@@ -27,6 +28,7 @@ evidence: ""
   - `[levels.regression]`: a command that runs on the host, finishes in a short time and covers the main code. Record its time. If there is none, declare no regression level and write `regression: none` with the reason.
   - `[[escalate]]` rules, each with a `reason`: shared fixtures (with `compare_ids = true`), test discovery and configuration, test infrastructure and security controls. Each path that names a file must exist. A rule that has a command must pass it on the base commit.
 - `tests/test_levels_parity.py` (new). Standard library only. Do not import runner code. It checks the keys that it uses, compares the commands of the workflow with the full level after the known differences (name each one in the test), and checks that each `escalate` file path exists. Test the comparison with a changed copy in memory: a changed, a new and a removed workflow command. Each one must be found.
+- Report split. If the audit says `report-split: yes`, logs of the suite break the runner report. Keep the same discovery and give the report a buffer that prints after the suite: `python3 -c "import io,sys,unittest; s=io.StringIO(); r=unittest.TextTestRunner(stream=s,verbosity=2).run(unittest.defaultTestLoader.discover('<start dir>', pattern='<pattern>')); sys.stdout.write(s.getvalue()); sys.exit(not r.wasSuccessful())"`, with the environment prefix of the documented command (for example `PYTHONPATH=src`). Do not drop a stream with `2>/dev/null`. Run the audit tool again with that command and replace `plans/test-levels/records/audit.md` with its record. The parity test names this as a known difference from the workflow command.
 - Write `plans/test-levels/records/declare.md`. Front matter has a `gist` key. Then these lines, each alone. Write a line only after you proved it.
   - `runner-commit: <40-character commit of the runner>`
   - `validator: ok` after `python3 -I <runner>/lib/levels.py validate test-levels.toml` prints `levels: ok`.

@@ -37,6 +37,6 @@ Run `python3 scripts/plan_preflight.py plans/test-levels` before the first run. 
 ## Risks
 
 - **The three ID lists differ.** Set `f01-audit` `blocked` and write the differences. The owner decides.
-- **The report is split by logs.** The audit says `report-split: yes`. Record it and set `f02-declare` `blocked` with the file that needs a change. An orchestrator amends `touches`.
+- **The report is split by logs.** The audit says `report-split: yes`. Record it. `f02-declare` gives the runner report a buffer in the suite command and runs the audit again.
 - **No fast regression command.** Declare only `full` and write `regression: none` with the reason.
 - **An `escalate` command fails on the base commit.** Do not add the rule. Write the reason in the declare record.

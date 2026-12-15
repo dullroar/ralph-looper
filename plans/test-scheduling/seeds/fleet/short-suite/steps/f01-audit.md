@@ -25,8 +25,8 @@ evidence: ""
 - Run the audit with that command. It makes three runs:
   `python3 -I <runner>/plans/test-scheduling/pilot/audit.py --target . --suite-cmd "<the suite command>" --out <scratch>/audit.md --scratch <new empty directory>`
 - Copy the record to `plans/test-levels/records/audit.md`. Add a section `## Notes`: each test that hosted CI does not run, each command that you could not run on the host, and the median time. Write `none` if there is nothing.
-- If the tool reports `report-split: yes` (exit 2), keep the record. Say so in the notes. The step `f02-declare` stops on it.
 - If the three ID lists differ (`ids-equal: no`, exit 1), do not run again to get a pass. Set this step `blocked` and write the `id-differs` lines in "Resume notes".
+- If the tool reports `report-split: yes` (exit 2), run it once more with the buffered form of the same command, which prints the runner report after the suite: `python3 -c "import io,sys,unittest; s=io.StringIO(); r=unittest.TextTestRunner(stream=s,verbosity=2).run(unittest.defaultTestLoader.discover('<start dir>', pattern='<pattern>')); sys.stdout.write(s.getvalue()); sys.exit(not r.wasSuccessful())"`, with the environment prefix of the documented command. Keep the record of that run and name both commands in the notes. Do not drop a stream with `2>/dev/null`.
 
 ## Do not change
 
