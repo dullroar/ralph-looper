@@ -18,20 +18,20 @@ The operator keeps the rows (repository, result, evidence) outside Git, because 
 
 | Result | Count | Meaning |
 | --- | --- | --- |
-| adopted | 21 | The fetched default branch has a declaration that validates, and the parity test. The merge of the receipt is on that branch. |
+| adopted | 22 | The fetched default branch has a declaration that validates, and the parity test. The merge of the receipt is on that branch. |
 | declaration only | 7 | The declaration validates. There is no parity test, because the target has nothing in hosted CI to compare. |
 | not applicable | 0 | No target needed the not-applicable path. |
 | deferred | 3 | Two by the owner, and one where a plan runs now. No child starts beside a running plan. |
 | exempt | 3 | By the owner. They do not build executable code. |
 | excluded | 2 | Archived and read-only. One of them is also exempt, and the archive wins. |
-| outstanding | 1 | The runner itself. See below. |
+| outstanding | 0 | The runner was the one open row. See below. |
 | Total | 37 | Equal to the denominator. No row is missing. No repository has two rows. |
 
-The pilot (`vips_mcp`) and the template (`repo-template`) are two of the 21 adopted repositories. The other 26 published children are the fleet of step 18. Each of the 28 has a fan-out record that is done, and a publication receipt. The checker also reads the receipts: the merged tree equals the accepted tree, each check passed, and the merge commit is on the fetched default branch.
+The pilot (`vips_mcp`) and the template (`repo-template`) are two of the 22 adopted repositories, and `ralph-looper` is one more. The other 26 published children are the fleet of step 18. Each of the 28 has a fan-out record that is done, and a publication receipt. The checker also reads the receipts: the merged tree equals the accepted tree, each check passed, and the merge commit is on the fetched default branch.
 
-## The outstanding row
+## The runner row
 
-`ralph-looper` adopts through this plan branch. Its declaration is not on its default branch yet. The row stays `outstanding` until the owner publishes the plan. Then the checker counts it as `adopted`. Step 20 reads the row again.
+`ralph-looper` adopted through this plan branch. Until the owner published the plan, its declaration was not on its default branch, and the row was `outstanding` (adopted 21, outstanding 1 on 2026-12-15 in step 19). The plan was published on 2026-12-15 (pull request 31). The checker, run again on the fetched default branch, counts the row as `adopted`.
 
 ## Deferred by the owner
 
@@ -56,6 +56,6 @@ First steps for the later adoption, after the running plans finish:
 
 ## Commands and results
 
-- `python3 plans/archive/test-scheduling/fleet/check_coverage.py` printed the counts above and `coverage: ok` on 2026-12-15.
+- `python3 plans/archive/test-scheduling/fleet/check_coverage.py` printed adopted 21 and outstanding 1 in step 19 on 2026-12-15. Run again after the plan was published, the same day, it printed the counts above and `coverage: ok`.
 - `python3 tests/test_fleet_coverage.py` tests the checker with synthetic inventories: complete, a missing row, a double row, an adopted target without a declaration, an old inventory, a missing receipt and a merge that is not on the default branch.
 - Skipped check: the checker reads the local clones at their last fetch. It does not call GitHub. Risk: a default branch that moved after the last fetch is not seen. Next verification: fetch the clones, then run the checker again in step 20.

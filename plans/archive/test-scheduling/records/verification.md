@@ -18,13 +18,13 @@ Date of the step: 2026-12-15. Revision of the plan head at the start of the step
 | 6 | Old plans work | Output equal plus one notice line. `lib/report.py` reads old and new records. | same as 1 | same | `records/replay.md` | Pass |
 | 7 | The pilot is faster and equal | Full runs 6 to 3 (50.0%). Median wall time 410.13 s to 215.91 s (47.4% less). 59 IDs equal. | `records/pilot.tsv` readers of step 15 | pilot head of PR 23 of `vips_mcp` | `records/pilot-lessons.md`, `records/pilot.tsv` | Pass, with no margin on the 50% part. Hosted CI on the exact head was not read here. |
 | 8 | Timed tests keep a quiet host | 0 overlaps. Alone 71.31 s. Under load 125.69 s and 62.23 s. | pilot probe | pilot | `records/pilot-lessons.md` | Pass |
-| 9 | The fleet is accounted for | 37 rows for 37 repositories. 36 have a result. 1 is `outstanding` (this repository). | `python3 plans/archive/test-scheduling/fleet/check_coverage.py` | step 19 | `records/coverage.md` | Pass, with one open row. The row closes when the owner publishes this plan. |
+| 9 | The fleet is accounted for | 37 rows for 37 repositories. Each has a result. | `python3 plans/archive/test-scheduling/fleet/check_coverage.py` | step 19 | `records/coverage.md` | Pass. In step 20 one row (this repository) was `outstanding`; after the plan was published (pull request 31) the checker counts it as `adopted`. |
 | 10 | No retry that cannot help | Fake agent: 14 launches in place of 25, same merges. | same as 1 | same | `records/replay.md` | Pass |
 
 ## Criteria that did not fully pass
 
 - 7: hosted CI on the exact head of the pilot was not read by any step. The reduction of full runs has no margin (50.0% for a 50% limit).
-- 9: one row (`ralph-looper`) is `outstanding`. The checker was not run again in this step, because the sandbox of this step has no rights to fetch the clones. See "Values that nobody measured".
+- 9: one row (`ralph-looper`) is `outstanding`. The checker was not run again in this step, because the sandbox of this step has no rights to fetch the clones. See "Values that nobody measured". Closed on 2026-12-15: the operator ran the checker after the plan was published; the row is `adopted` and the result is `coverage: ok`.
 
 ## Values that nobody measured
 
