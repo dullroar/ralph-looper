@@ -29,3 +29,12 @@ The gate passes. An outstanding child stays visible in the record and in step 19
 ## Resume notes
 
 (none)
+
+## Operator record (2026-12-15)
+
+- Owner inventory and audit facts in the runtime directory; `fleet/render.py --threshold 60 --wave-size 2` gave 13 waves of 2 (26 targets), 3 deferred and 3 exempt rows. Waves ran with the runner of step 11 plus step 18a; up to four children at a time after the first waves showed light load.
+- Each child was published after `fanout.py verify`, hosted CI on the exact head and a merged tree equal to the verified tree; one receipt for each target is in `operator/receipts/` of the runtime directory. The owner gave a standing approval for publication under those conditions.
+- Seed repairs during the fleet, each committed on this branch and applied to running children with `fanout.py amend`: context scripts that a target lacks (9 targets), spec and step requirements for strict plan checkers (13), a split unittest report (buffered runner report), pytest suites (step 18a, `pytest-verbose`), `docker` not on the worker allowlist, two pytest calls or a runner without per-test lines (`ids: none` with a reason), and book toolchains that only hosted CI or a publishing host has (`ci_only`, or a recorded `not-in-full`).
+- One target's default branch received a bot commit after provisioning; it was brought in with `fanout.py followup` and verified again.
+- One worker left a lab supervisor and container running after a manual full check; the operator stopped them. A worker that runs a check by hand must not leave detached processes.
+- One hosted macOS job was cancelled while queued; the operator reran that job before publication.
