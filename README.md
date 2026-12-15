@@ -50,15 +50,54 @@ flowchart TD
     pick --> run["Worker does the step in its worktree<br/>and runs the gate"]
     run --> checks["Driver checks, in this order:<br/>1. gate, touches and route are unchanged in the step file<br/>2. the driver runs the gate itself<br/>3. all changed files are inside touches<br/>4. the secret guard is clean"]
     checks --> ok{"All pass?"}
-    ok -->|yes| merge["Commit, merge into plan/NAME,<br/>record the outcome"]
+    ok -->|yes| owed{"Does the step owe a broader level?<br/>escalate rule, test_level, new declaration"}
+    owed -->|"yes: run it before the merge"| lvl{"Level passes?"}
+    owed -->|no| merge
+    lvl -->|yes| merge["Commit, merge into plan/NAME,<br/>record the outcome"]
     merge --> pick
-    ok -->|no| limit{"max_attempts<br/>reached?"}
+    lvl -->|no| fail
+    ok -->|no| fail["Attempt failed"]
+    fail --> stop{"Can a retry help?<br/>lib/retry.py stop rules"}
+    stop -->|"no"| esc["Step blocked at once<br/>NEEDS ORCHESTRATOR: step: reason"]
+    stop -->|yes| limit{"max_attempts<br/>reached?"}
     limit -->|no| again["Next batch: a worker continues<br/>in the same worktree"]
     again --> run
     limit -->|yes| blocked["Step blocked<br/>the orchestrator decides"]
 ```
 
 Steps of one batch run at the same time, each in its own worktree. The next batch starts when all steps of the batch finish.
+
+### Between batches and at the end
+
+The driver checks the plan head between batches, with no worker running. When all steps are done, it accepts the plan head. A target declares its levels in [`test-levels.toml`](docs/test-levels.md). A target without the file runs as before.
+
+```mermaid
+flowchart TD
+    batch["A batch finishes<br/>steps merged into plan/NAME"] --> due{"Checkpoint due?<br/>regression_every merges,<br/>or a step ran its level beside peers"}
+    due -->|no| more
+    due -->|yes| cp["Run the regression level<br/>on the plan head"]
+    cp --> cpok{"Pass?"}
+    cpok -->|yes| more{"More steps?"}
+    cpok -->|no| bis["Run the level on each merge<br/>name the first failing merge"]
+    bis --> x13["CHECKPOINT FAILED, exit 13<br/>no worker, no attempt<br/>the orchestrator adds a repair step"]
+    more -->|yes| next["Next batch"]
+    more -->|no| acc{"Fresh acceptance record<br/>for this tree?"}
+    acc -->|yes| done["ACCEPTED, exit 0"]
+    acc -->|no| full["Run the full level<br/>and compare the test IDs"]
+    full --> fok{"Pass?"}
+    fok -->|yes| done
+    fok -->|no| af["ACCEPTANCE FAILED, exit 13"]
+```
+
+Each check writes a record to `evidence.jsonl`. A record names the tree, the command and the result, so a pass for one candidate is never used for another. Hosted CI on the pull request head stays the release gate.
+
+### Test levels in short
+
+| Level | What it proves | Where it runs |
+| --- | --- | --- |
+| Focused | The change of one step. | The `gate` of the step. |
+| Regression | No break between steps. | Before the merge of a step that changes a sensitive path, and at a checkpoint. |
+| Full | The canonical suite of the target. | Acceptance of the plan head. |
 
 ### One plan across many repositories
 
@@ -105,7 +144,7 @@ sequenceDiagram
     C->>W: One step at a time: worker, gate, merge
     W-->>C: Verified steps
     C-->>F: Exit code, final commit, digest of the gate logs
-    O->>F: verify
+    O->>F: verify (needs a fresh acceptance record of the full level for the final commit, and no owed contract check)
     O->>R: Publish each child through the review process of its repository
     O->>F: published
     O->>P: Start the parent again
@@ -128,9 +167,11 @@ ralph-looper --repo ~/repos/my-repo --plan my-plan --pause    # and --resume
 
 A plan follows [repo-template](https://github.com/dullroar/repo-template): `plans/<plan>/goal.md`, `plan.md`, `steps/*.md`. The plan must be committed on the branch you run from. The loop makes the branch `plan/<plan>` and merges finished steps into it. You merge that branch yourself.
 
-Optional `plans/<plan>/loop.yaml` (flat `key: value` lines): `jobs`, `max_attempts`, `step_timeout_minutes`, `gate_timeout_minutes`, `max_usd`, `max_step_usd`, and `<agent>_model_<standard|light>`, `<agent>_effort_<standard|light>`. A step can set `tier: light` in its front matter.
+Optional `plans/<plan>/loop.yaml` (flat `key: value` lines): `jobs`, `max_attempts`, `step_timeout_minutes`, `gate_timeout_minutes`, `regression_every`, `max_usd`, `max_step_usd`, and `<agent>_model_<standard|light>`, `<agent>_effort_<standard|light>`. A step can set `tier: light` in its front matter.
 
-Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked (also an amended or held step, or a failed preflight), 12 waiting for an operator step, 75 usage limit (with `--on-limit handoff`; run again with another agent).
+Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked (also an amended or held step, or a failed preflight), 12 waiting for an operator step, 13 a checkpoint, acceptance or `--check` failed (no worker started), 75 usage limit (with `--on-limit handoff`; run again with another agent).
+
+`--evidence` says if the evidence of the plan head is fresh, stale or missing. `--check regression|full` runs a level on the plan head now.
 
 Before it starts a worker, the driver runs the committed `scripts/plan_preflight.py` of the target repository, if there is one. See [automatic target preflight](docs/orchestration.md#automatic-target-preflight).
 
@@ -144,9 +185,11 @@ A step can choose its executor in its front matter. All keys are optional.
 - `agent: operator`: a human action. The driver starts no agent. It runs the gate. If the gate fails, the step stays `pending` and the driver stops with exit code 12 when nothing else can run. Do the action, then start the driver again.
 - `agent: local`: runs `LOCAL_AGENT_CMD`, or `local-coder-agent` from `PATH`. The operator installs this wrapper.
 
-The driver reads `gate`, `touches`, `agent`, `fallback` and `run` from the plan branch. It rejects a step that changes them, and a step that changes files outside `touches`.
+- `test_level`: `regression` or `full`. The level that the step owes before the merge.
 
-`ralph-looper --capabilities` prints the features of the driver, one on each line: `step-agent`, `operator-step`, `script-step`, `local-agent`, `gate-from-plan-branch`, `touches-enforced`. See [docs/routing.md](docs/routing.md) for the details and the routing policy.
+The driver reads `gate`, `touches`, `agent`, `fallback`, `run` and `test_level` from the plan branch. It rejects a step that changes them, and a step that changes files outside `touches`.
+
+`ralph-looper --capabilities` prints the features of the driver, one on each line: `step-agent`, `operator-step`, `script-step`, `local-agent`, `gate-from-plan-branch`, `touches-enforced`, `early-stop`, `evidence-records`, `test-levels`, `checkpoints`, `exclusive-checks`. See [docs/routing.md](docs/routing.md) for the details and the routing policy.
 
 ## Tools
 

@@ -1,6 +1,6 @@
 ---
 id: 10-guides
-status: pending
+status: done
 depends_on: [08-contracts, 09-own-levels, 02c-suite-locals]
 touches:
   - lib/PROMPT.md
@@ -16,9 +16,9 @@ touches:
   - tests/test_runbook.py
 lane: none
 gate: python3 tests/test_runbook.py && python3 scripts/build_indexes.py --check && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T01:41:19Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Put each rule where one copy reaches its reader
@@ -47,4 +47,20 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+Work done in one commit on `step/test-scheduling/10-guides` (base `6322394`).
+
+Commands and results:
+
+- `python3 tests/test_runbook.py`: 6 tests, OK. This includes the new example `test_checkpoint_failure_repair_and_acceptance`: a checkpoint fails (exit 13), the orchestrator adds `02b-fix`, the run ends with `ACCEPTED`.
+- `python3 scripts/build_indexes.py --check`: exit 0.
+- `python3 scripts/check_context.py`: all checks ok.
+
+Changes that the old runbook examples needed (the meaning of each rule is the same):
+
+- The scratch clones now have `test-levels.toml` from step 09. The setup blocks remove it (`git rm`), so the examples run as a target without levels. Without this, acceptance ran the full suite of this repository in the clone and exited 13.
+- A failed `script` step now stops at once (`NEEDS ORCHESTRATOR: ... script-unchanged`). The step is `blocked` in place of `pending`. The amendment commit sets `status: pending` again. The test expects `blocked` after the launch.
+
+Skipped checks:
+
+- `bash tests/run.sh` and `bash tests/run-pwsh.sh`. Reason: this step changes no driver. The gate does not name them. Remaining risk: none known. Next verification: step 11 runs the regression level.
+- `RUNBOOK_DRIVER=pwsh` replay. Reason: the gate uses bash. The new example is bash only, like the other examples. Next verification: the full level runs the pwsh replay.

@@ -25,9 +25,11 @@ Callers of what changes:
 Test fixtures:
 Protected expectations (must not change):
 Shared resources (port, database, cache, service, CPU):
-Gate command:
+Gate command (focused: it proves this change):
 Gate shell (bash or pwsh):
 Expected run time (gate alone / under load):
+Owed level (focused, regression or full; from test-levels.toml and test_level):
+Owed level time (alone / under load):
 ```
 
 Put each file that the step must change in `touches`. This includes derived files and fixtures. Do not put protected expectations in `touches`.
@@ -229,17 +231,36 @@ For the loaded case, the example keeps the worker times and changes only the gat
 3. Do not run a manual check in a worktree where a driver gate runs. They can collide.
 4. Set the gate timeout well above the loaded time. For the example, 14 minutes is near the default of 15 minutes. Choose about 25 minutes.
 5. Make sure that the step timeout covers the worker and its own gate run.
+6. Set `step_timeout_minutes` from measured worker times, not from a guess. In the recorded runs, 95% of the merged attempts took less than 24 minutes, and the longest took 110 minutes. A timeout of 180 minutes cost 9 hours in one step. Choose a value a little above the longest time that you expect, and split a step that needs more.
 
 ```yaml
 # plans/<plan>/loop.yaml
 jobs: 2
 gate_timeout_minutes: 25
 step_timeout_minutes: 45
+regression_every: 4
 ```
 
 A gate that reaches the timeout fails the attempt. This does not show that the work is wrong. Read the gate log before you retry.
 
-Do not make a slow gate shorter by removing checks that prove the result. A step can have a narrow gate, but keep the full integration check in a final step that depends on the others.
+### The test schedule
+
+A gate must prove the change of its step. Keep this rule. A slow gate is not made shorter by removal of checks that prove the result. It is made shorter by a place for each check: the right level, at the right time. The levels are declared in [test-levels.toml](test-levels.md).
+
+| What | Where it belongs |
+| --- | --- |
+| The tests of the files that the step changes, and the check of the step output | The gate of the step (focused). |
+| A broader suite, for a step that changes a shared fixture, test discovery, a security control or test infrastructure | The owed level. The driver runs it before the merge, from an `escalate` rule of `test-levels.toml`. |
+| A break that two steps cause together | The regression checkpoint between batches. |
+| The canonical full suite | Acceptance on the frozen plan head. Hosted CI on the pull request head stays the release gate. |
+
+**When to set `test_level`.** The `escalate` rules cover the sensitive paths. Set `test_level: regression` or `test_level: full` in a step file when the rules do not see the risk, for example a step that changes a behavior that many tests use. A lower `test_level` than the rule never lowers the result. The driver reads `test_level` from the plan commit, so a worker cannot change it.
+
+**How to choose `regression_every`.** The key is in `loop.yaml`. `0` (default) means no checkpoint by count. A value N runs the regression level after N merged steps. A failure at a checkpoint is found for the first failing merge, but each merge before it adds cost to the search. Start with `1` or `2` for a plan with risky steps, and with `4` when the steps are small and the regression level takes minutes. Keep it small until a pilot gives a failure rate. Choose a value so that the checkpoint time is small against the batch time.
+
+**Why a timed suite does not belong in a parallel gate.** A suite that measures time or starts drivers is sensitive to load. Run beside other gates, it fails without a defect. Declare such a level with `exclusive = true`. The driver then runs it under one lock for the host, and it refuses to start a run with more than one job when a step gate contains an exclusive command. Put the exclusive suite in the owed level, in a checkpoint or in acceptance, and keep the gate focused. Record the time alone and under load in the worksheet.
+
+A step with a narrow gate and a focused schedule is cheap. Keep the full integration check in the acceptance run, not in each gate.
 
 ## 5. Use a script route for mechanical work
 
