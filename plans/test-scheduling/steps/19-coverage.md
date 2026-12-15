@@ -1,6 +1,6 @@
 ---
 id: 19-coverage
-status: pending
+status: done
 depends_on: [18-fleet]
 touches:
   - plans/test-scheduling/records/coverage.md
@@ -8,9 +8,9 @@ touches:
   - tests/test_fleet_coverage.py
 lane: none
 gate: python3 tests/test_fleet_coverage.py && python3 plans/test-scheduling/fleet/check_coverage.py && test -s plans/test-scheduling/records/coverage.md && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T17:58:28Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Account for each repository of the owner inventory
@@ -45,4 +45,6 @@ In the runtime directory of this plan (`$RALPH_WORK/ralph-looper/test-scheduling
 
 ## Resume notes
 
-(none)
+- Commands run: `python3 tests/test_fleet_coverage.py` (13 tests, OK), `python3 plans/test-scheduling/fleet/check_coverage.py` (`coverage: ok`, 37 of 37 rows), `python3 scripts/check_context.py` (all ok).
+- Result on 2026-12-15: adopted 21, declaration only 7, not applicable 0, deferred 3, exempt 3, excluded 2, outstanding 1 (`ralph-looper`, until its declaration is on its default branch).
+- Skipped check: the clones were read at their last fetch, with no call to GitHub. Remaining risk: a default branch that moved later. Next verification: fetch, then run the checker in step 20.
