@@ -29,6 +29,7 @@ The measured cost is mostly in two repositories that the owner deferred. Most ot
 | [01-levels](steps/01-levels.md) | The declaration format, its validator and the owed-level decision | None |
 | [02-suite-ids](steps/02-suite-ids.md) | Test IDs from three report formats, and an exact comparison | None |
 | [02b-suite-summary](steps/02b-suite-summary.md) | A verbose unittest inventory must match the summary of the suite (added during the run) | 02 |
+| [02c-suite-locals](steps/02c-suite-locals.md) | Generated test IDs (`<locals>`) and class-level records are read exactly (added during the run) | 02b |
 | [03-evidence](steps/03-evidence.md) | Evidence records and the freshness verdict | None |
 | [03b-early-stop](steps/03b-early-stop.md) | The driver stops a retry that cannot help and tells the orchestrator | 03 |
 | [04-driver-evidence](steps/04-driver-evidence.md) | Both drivers record each gate and report evidence status | 03, 03b |
@@ -37,7 +38,7 @@ The measured cost is mostly in two repositories that the owner deferred. Most ot
 | [07-exclusive](steps/07-exclusive.md) | Exclusive checks, load records and the refusal of a timed suite in a parallel gate | 06 |
 | [08-contracts](steps/08-contracts.md) | Owed and discharged checks for cross-repository contracts; fan-out requires fresh acceptance | 07 |
 | [09-own-levels](steps/09-own-levels.md) | The declaration of this repository and its comparison with the workflow | 01 |
-| [10-guides](steps/10-guides.md) | Worker prompt, planner guide, orchestrator guide, routing reference, README diagrams | 08, 09 |
+| [10-guides](steps/10-guides.md) | Worker prompt, planner guide, orchestrator guide, routing reference, README diagrams | 08, 09, 02c |
 | [11-replay](steps/11-replay.md) | Offline replay: old runner against new runner, both shells, with injected faults | 10 |
 | [12-template-seed](steps/12-template-seed.md) | The child plan for `repo-template` | 11 |
 | [13-template-run](steps/13-template-run.md) | Operator: run and publish the template child | 12 |

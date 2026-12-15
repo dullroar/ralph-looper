@@ -45,9 +45,19 @@ def clean_id(text: str) -> str:
 
 # ---- unittest verbose ------------------------------------------------------
 
-_HEAD = re.compile(r"^(?P<name>\w+) \((?P<path>[\w.]+)\)(?P<extra>.*?)$")
+# A test class made in a function has `<locals>` in its path: `make.<locals>.Gen.test_x`.
+_PATH = r"(?:[\w.]|<locals>)+"
+_HEAD = re.compile(r"^(?P<name>\w+) \((?P<path>" + _PATH + r")\)(?P<extra>.*?)$")
 _RESULT = re.compile(r"^(?P<head>.*?) \.\.\. ?(?P<status>.*)$")
-_SUB = re.compile(r"^\s+(?P<name>\w+) \((?P<path>[\w.]+)\)(?P<extra>.*?) \.\.\. ?(?P<status>.*)$")
+_SUB = re.compile(r"^\s+(?P<name>\w+) \((?P<path>" + _PATH + r")\)(?P<extra>.*?) \.\.\. ?(?P<status>.*)$")
+
+# Fixture records. unittest (3.11 and 3.12, suite.py `_createClassOrModuleLevelException`) reports
+# a SkipTest or an error in a class or module fixture as a record of its own: `addSkip` or
+# `addError` on an `_ErrorHolder`, printed as `setUpClass (pkg.Class) ... skipped '...'`.
+# The runner counts it in `skipped` or `errors` (runner.py, `result.skipped`, `result.errors`),
+# but `testsRun` grows only in `startTest`, so `Ran N` does not include it.
+# So: a fixture record is a row and a status count, and it is not a test.
+_FIXTURES = frozenset(("setUpClass", "tearDownClass", "setUpModule", "tearDownModule"))
 
 
 def _kind_of(word: str):
@@ -128,7 +138,7 @@ def parse_unittest_verbose(text: str):
                 tid = _test_id(head.group("name"), head.group("path"))
                 kind = _kind_of(res.group("status"))
                 if kind:
-                    add(kind, tid)
+                    add(kind, tid, is_test=not (head.group("name") in _FIXTURES and kind != "pass"))
                 elif res.group("status").strip() == "":
                     pending = (tid, False)
                     tests += 1

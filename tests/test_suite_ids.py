@@ -278,6 +278,52 @@ class CompareTests(Base):
         self.assertIn("SKIPPED sample_mod.Sample.test_pass", out)
 
 
+class LocalsAndFixtureRecordTests(Base):
+    """Generated classes (`<locals>`) and class or module fixture records are read exactly."""
+
+    def rows(self, name):
+        out, summary = self.collect("unittest-verbose", FIX / name)
+        return out.read_text(encoding="utf-8").splitlines(), summary
+
+    def test_control_without_locals_or_fixture_records(self):
+        rows, summary = self.rows("unittest-locals-control.txt")
+        self.assertEqual(rows, ["pass\ttest_ctl.Plain.test_plain", "skip\ttest_ctl.SkipDeco.test_a"])
+        self.assertIn("total=2 pass=1 fail=0 error=0 skip=1", summary)
+
+    def test_reproduction_reads_locals_test_and_fixture_row(self):
+        rows, summary = self.rows("unittest-locals-repro.txt")
+        self.assertEqual(len(rows), 4)  # 3 tests and 1 fixture row
+        self.assertIn("pass\ttest_repro.make.<locals>.Gen.test_x", rows)
+        self.assertIn("skip\ttest_repro.SkipSetup.setUpClass", rows)
+        self.assertIn("total=4 pass=2 fail=0 error=0 skip=2", summary)
+
+    def test_locals_with_subtests(self):
+        rows, _ = self.rows("unittest-locals-subtests.txt")
+        self.assertIn("fail\ttest_subs.make.<locals>.Gen.test_s [bad]", rows)
+        self.assertIn("pass\ttest_subs.make.<locals>.Gen.test_t", rows)
+        self.assertEqual(len(rows), 2)
+
+    def test_setupclass_error_is_a_row_but_not_a_test(self):
+        rows, summary = self.rows("unittest-setupclass-error.txt")
+        self.assertIn("error\ttest_errc.B.setUpClass", rows)
+        self.assertIn("pass\ttest_errc.C.test_c", rows)
+        self.assertIn("total=2 pass=1 fail=0 error=1 skip=0", summary)
+
+    def test_setupmodule_error_is_a_row_but_not_a_test(self):
+        rows, _ = self.rows("unittest-setupmodule-error.txt")
+        self.assertEqual(rows, ["error\ttest_errs.setUpModule"])
+
+    def test_fixture_record_is_not_counted_as_a_test(self):
+        # Mutation: one more fixture record without a change of the summary must fail.
+        text = (FIX / "unittest-locals-repro.txt").read_text(encoding="utf-8")
+        bad = text.replace("setUpClass (test_repro.SkipSetup) ... skipped 'no backend'\n",
+                           "setUpClass (test_repro.SkipSetup) ... skipped 'no backend'\n"
+                           "tearDownClass (test_repro.SkipSetup) ... skipped 'again'\n")
+        code, _, stderr = run("collect", "unittest-verbose", self.write("bad.txt", bad))
+        self.assertEqual(code, 2, stderr)
+        self.assertIn("skipped parsed 3, summary 2", stderr)
+
+
 class FixtureTests(unittest.TestCase):
     def test_no_personal_path_in_fixtures(self):
         for path in FIX.rglob("*"):
