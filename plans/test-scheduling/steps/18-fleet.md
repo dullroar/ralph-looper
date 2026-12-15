@@ -1,7 +1,7 @@
 ---
 id: 18-fleet
 status: pending
-depends_on: [17-owner-go]
+depends_on: [17-owner-go, 18a-pytest-ids]
 touches:
   - plans/test-scheduling/records/fleet.tsv
 lane: none
