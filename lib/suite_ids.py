@@ -5,6 +5,7 @@ Reads test IDs from three report formats and compares two ID lists exactly.
 Uses only the standard library.
 
   suite_ids.py collect unittest-verbose LOG [--out FILE]
+  suite_ids.py collect pytest-verbose LOG [--out FILE]
   suite_ids.py collect junit GLOB [--out FILE]
   suite_ids.py collect lines FILE [--out FILE]
   suite_ids.py compare BEFORE AFTER [--retired FILE]
@@ -18,6 +19,11 @@ prints at the end (`Ran N tests`, then `OK` or `FAILED (failures=F, errors=E, ..
 A test with subtests is one test, as unittest counts it. Each subtest result counts in
 its own status. The report must have exactly one summary. If a count differs, it prints
 one line `inventory does not match the suite summary: ...`, writes no list and exits 2.
+
+`collect pytest-verbose` reads the result lines of `pytest -v` (`<nodeid> PASSED [ 50%]`) and checks them
+against the one final summary line (`3 failed, 10 passed, 1 xfailed in 1.2s`). XFAIL is a skip.
+A setup or teardown error is a row of its own, as pytest counts it. The same mismatch message and exit code apply.
+The output of `-q` has no result lines, so it has no test.
 
 Exit codes: 0 equal or only new IDs, 1 a difference that fails, 2 a report that
 cannot be read, has no test or does not match its summary."""
@@ -199,6 +205,70 @@ def check_summary(text: str, tests: int, kinds) -> None:
         raise SummaryError(_MISMATCH + "; ".join(differ))
 
 
+# ---- pytest verbose --------------------------------------------------------
+
+# `pytest -v` prints `<nodeid> STATUS [ NN%]`. With pytest-xdist it prints `[gw0] [ NN%] STATUS <nodeid>`.
+# A skip reason may follow the status in parentheses.
+_PY_WORDS = "PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS"
+_PY_ROW = re.compile(r"^(?P<id>\S+::\S.*?) (?P<word>" + _PY_WORDS + r")(?: \(.*\))?(?:\s+\[\s*\d+%\])?\s*$")
+_PY_XDIST = re.compile(r"^\[gw\d+\] \[\s*\d+%\] (?P<word>" + _PY_WORDS + r") (?P<id>\S+::\S.*?)\s*$")
+_PY_SHORT = re.compile(r"^=+ short test summary info =+$")
+_PY_PART = r"\d+ (?:failed|passed|skipped|xfailed|xpassed|errors?|warnings?|deselected|rerun|subtests? \w+)"
+_PY_FINAL = re.compile(r"^=*\s*(?P<parts>(?:" + _PY_PART + r"(?:, )?)+) in [\d.]+s(?: \(\d+:\d{2}:\d{2}\))?\s*=*$")
+_PY_KINDS = ("failed", "passed", "skipped", "xfailed", "xpassed", "error")
+# The summary word of each status.
+_PY_KIND_OF = {"PASSED": "passed", "FAILED": "failed", "ERROR": "error", "SKIPPED": "skipped",
+               "XFAIL": "xfailed", "XPASS": "xpassed"}
+# The row status. XFAIL is a skip. XPASS is a pass, unless the summary does not count it
+# as `xpassed` (strict xfail): then the summary counts it as failed and the row is a fail.
+_PY_STATUS_OF = {"passed": "pass", "failed": "fail", "error": "error", "skipped": "skip",
+                 "xfailed": "skip", "xpassed": "pass"}
+
+
+def parse_pytest_verbose(text: str):
+    """Return the rows (summary word, ID) of the result lines. The `short test summary info`
+    section repeats IDs, so reading stops there."""
+    rows = []
+    for line in text.splitlines():
+        if _PY_SHORT.match(line):
+            break
+        match = _PY_ROW.match(line) or _PY_XDIST.match(line)
+        if match:
+            rows.append((_PY_KIND_OF[match.group("word")], clean_id(match.group("id"))))
+    return rows
+
+
+def read_pytest_summary(text: str):
+    """Return the counts of the one final pytest summary line, or raise SummaryError."""
+    found = [m for m in map(_PY_FINAL.match, text.splitlines()) if m]
+    if len(found) != 1:
+        n = "no" if not found else str(len(found))
+        raise SummaryError(f"{_MISMATCH}{n} pytest summary line, expected exactly one")
+    counts = dict.fromkeys(_PY_KINDS, 0)
+    for part in found[0].group("parts").split(", "):
+        number, _, word = part.partition(" ")
+        word = "error" if word == "errors" else word
+        if word in counts:
+            counts[word] += int(number)
+    return counts
+
+
+def check_pytest(text: str, rows):
+    """Return the rows with a status, after they match the final summary line of pytest."""
+    counts = read_pytest_summary(text)
+    parsed = dict.fromkeys(_PY_KINDS, 0)
+    for kind, _ in rows:
+        parsed[kind] += 1
+    if counts["xpassed"] == 0 and parsed["xpassed"]:
+        parsed["failed"] += parsed["xpassed"]
+        parsed["xpassed"] = 0
+        rows = [("failed" if kind == "xpassed" else kind, tid) for kind, tid in rows]
+    differ = [f"{k} parsed {parsed[k]}, summary {counts[k]}" for k in _PY_KINDS if parsed[k] != counts[k]]
+    if differ:
+        raise SummaryError(_MISMATCH + "; ".join(differ))
+    return [(_PY_STATUS_OF[kind], tid) for kind, tid in rows]
+
+
 # ---- JUnit XML -------------------------------------------------------------
 
 def parse_junit_file(path: str):
@@ -285,6 +355,11 @@ def cmd_collect(args) -> int:
         rows, tests, kinds = parse_unittest_verbose(text)
         if rows:
             check_summary(text, tests, kinds)
+    elif args.format == "pytest-verbose":
+        text = read_text(args.source)
+        rows = parse_pytest_verbose(text)
+        if rows:
+            rows = check_pytest(text, rows)
     elif args.format == "junit":
         rows = parse_junit(args.source)
     else:
@@ -364,7 +439,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     col = sub.add_parser("collect")
-    col.add_argument("format", choices=("unittest-verbose", "junit", "lines"))
+    col.add_argument("format", choices=("unittest-verbose", "pytest-verbose", "junit", "lines"))
     col.add_argument("source")
     col.add_argument("--out")
     cmp_ = sub.add_parser("compare")

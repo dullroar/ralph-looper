@@ -1,0 +1,37 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.2, pluggy-1.5.0 -- /usr/bin/python3
+cachedir: .pytest_cache
+rootdir: /work/sample
+collecting ... collected 11 items
+
+tests/test_sample.py::test_pass PASSED                                   [  9%]
+tests/test_sample.py::test_fail FAILED                                   [ 18%]
+tests/test_sample.py::test_skip SKIPPED (needs a server)                 [ 27%]
+tests/test_sample.py::test_xfail XFAIL                                   [ 36%]
+tests/test_sample.py::test_add[1-2-3] PASSED                             [ 45%]
+tests/test_sample.py::test_add[2-2-4] PASSED                             [ 54%]
+tests/test_sample.py::TestBox::test_open PASSED                          [ 63%]
+tests/test_sample.py::TestBox::test_close PASSED                         [ 72%]
+tests/test_setup.py::test_needs_fixture ERROR                            [ 81%]
+tests/test_setup.py::test_teardown_breaks PASSED                         [ 90%]
+tests/test_setup.py::test_teardown_breaks ERROR                          [100%]
+
+==================================== ERRORS ====================================
+_________________ ERROR at setup of test_needs_fixture _________________
+
+    def broken():
+>       raise RuntimeError("no")
+E       RuntimeError: no
+
+=================================== FAILURES ===================================
+__________________________________ test_fail ___________________________________
+
+    def test_fail():
+>       assert 1 == 2
+E       assert 1 == 2
+
+=========================== short test summary info ============================
+FAILED tests/test_sample.py::test_fail - assert 1 == 2
+ERROR tests/test_setup.py::test_needs_fixture - RuntimeError: no
+ERROR tests/test_setup.py::test_teardown_breaks - RuntimeError: no
+=== 1 failed, 6 passed, 1 skipped, 1 xfailed, 2 errors in 0.12s ===

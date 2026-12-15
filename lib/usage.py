@@ -236,7 +236,7 @@ def collect_ids(cwd: str, spec: str, log: pathlib.Path, store: pathlib.Path):
     fmt, _, source = spec.partition(":")
     store.parent.mkdir(parents=True, exist_ok=True)
     run = subprocess.run([sys.executable, "-I", str(HERE / "suite_ids.py"), "collect", fmt,
-                          str(log) if fmt == "unittest-verbose" else source, "--out", str(store)],
+                          str(log) if fmt in ("unittest-verbose", "pytest-verbose") else source, "--out", str(store)],
                          cwd=cwd, capture_output=True, text=True)
     if run.returncode != 0:
         return None, ((run.stderr or run.stdout).strip().splitlines() or ["unreadable report"])[-1]

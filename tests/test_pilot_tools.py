@@ -221,6 +221,25 @@ class PilotTools(unittest.TestCase):
         self.assertTrue(field(text, "result").startswith("fail"), text)
         self.assertIn("the ID lists differ", text)
 
+    def test_audit_reads_a_pytest_log(self) -> None:
+        def suite(passed: int) -> str:
+            # `%s` keeps printf from reading the `%` of the progress marks.
+            return ("printf '%s\\n' 'tests/t.py::test_a PASSED [ 50%]' 'tests/t.py::test_b[x-y] FAILED [100%]' "
+                    f"'=== 1 failed, {passed} passed in 0.1s ==='")
+        ok = self.record("audit-pytest")
+        run = tool("audit.py", "--target", str(self.target), "--suite-cmd", suite(1),
+                   "--ids", "pytest-verbose", "--out", str(ok))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        text = ok.read_text()
+        self.assertEqual(field(text, "id-format"), "pytest-verbose")
+        self.assertEqual(field(text, "run-1-ids"), "2")
+        self.assertEqual(field(text, "report-split"), "no")
+        bad = self.record("audit-pytest-split")
+        run = tool("audit.py", "--target", str(self.target), "--suite-cmd", suite(2),
+                   "--ids", "pytest-verbose", "--out", str(bad))
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertEqual(field(bad.read_text(), "report-split"), "yes")
+
     def test_audit_fails_when_the_report_does_not_match_its_summary(self) -> None:
         out = self.record("audit-split")
         suite = "printf 'test_a (m.C.test_a) ... ok\\n\\nRan 3 tests in 0.0s\\n\\nOK\\n'"

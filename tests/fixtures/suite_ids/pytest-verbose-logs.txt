@@ -1,0 +1,18 @@
+============================= test session starts ==============================
+collecting ... collected 3 items
+
+tests/test_api.py::test_start PASSED                                     [ 33%]
+INFO     app:server.py:12 listening on port 8000
+WARNING  app:server.py:40 slow request: 0.5s
+tests/test_api.py::test_get PASSED                                       [ 66%]
+INFO     app:server.py:55 stopping
+tests/test_api.py::test_post FAILED                                      [100%]
+
+=================================== FAILURES ===================================
+__________________________________ test_post ___________________________________
+E       assert False
+------------------------------ Captured log call -------------------------------
+INFO     app:server.py:60 tests/test_api.py::test_x PASSED
+=========================== short test summary info ============================
+FAILED tests/test_api.py::test_post - assert False
+========================= 1 failed, 2 passed in 0.31s ==========================

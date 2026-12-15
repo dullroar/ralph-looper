@@ -1,6 +1,6 @@
 ---
 id: 18a-pytest-ids
-status: pending
+status: done
 depends_on: [17-owner-go]
 touches:
   - lib/suite_ids.py
@@ -14,9 +14,9 @@ touches:
   - docs/test-levels.md
 lane: none
 gate: python3 tests/test_suite_ids.py && python3 tests/test_levels.py && python3 tests/test_pilot_tools.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T16:15:09Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Read the test IDs of a pytest suite
@@ -48,3 +48,9 @@ The `unittest-verbose`, `junit` and `lines` parsers and their tests. The drivers
 ## Done when
 
 The gate passes. Record the revision, the commands, the results and each skipped check in "Resume notes".
+
+## Resume notes
+
+- Gate parts run on the worktree: `tests/test_suite_ids.py` (47 tests ok), `tests/test_levels.py` (60 ok), `tests/test_pilot_tools.py` (19 ok), `scripts/check_context.py` (all ok).
+- Skipped check: pytest is not installed on the host, so the fixtures in `tests/fixtures/suite_ids/pytest-*.txt` are written by hand from the pytest documentation, not taken from a real run. Remaining risk: a real pytest version may print a line shape that the reader does not know. Next verification: run `pytest -v` of a fleet target and `suite_ids.py collect pytest-verbose` on its log.
+- XPASS rule: a row is a pass; it is a fail only if the summary has no `xpassed` count (strict xfail).
