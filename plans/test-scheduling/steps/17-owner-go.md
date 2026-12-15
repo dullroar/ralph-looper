@@ -1,15 +1,15 @@
 ---
 id: 17-owner-go
-status: pending
+status: done
 depends_on: [16-pilot-lessons]
 touches:
   - plans/test-scheduling/records/owner-go.md
 lane: none
 agent: operator
 gate: test -s plans/test-scheduling/records/owner-go.md && grep -q '^approved-on: 20' plans/test-scheduling/records/owner-go.md && grep -q '^fleet: \(go\|stop\)$' plans/test-scheduling/records/owner-go.md && grep -q '^threshold-seconds: [0-9]' plans/test-scheduling/records/owner-go.md
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: operator
+claimed_at: "2026-12-15T15:42:42Z"
+evidence: gate passed 2026-12-15 (operator step, driver-verified)
 ---
 
 # Record the owner decision about the fleet
