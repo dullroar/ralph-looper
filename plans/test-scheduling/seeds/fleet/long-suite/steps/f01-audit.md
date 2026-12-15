@@ -1,0 +1,50 @@
+---
+id: f01-audit
+status: pending
+depends_on: []
+touches:
+  - plans/test-levels/records/audit.md
+  - plans/AGENTS.md
+  - plans/test-levels/steps/f01-audit.md
+lane: none
+gate: test -s plans/test-levels/records/audit.md && grep -Eq '^base-commit: [0-9a-f]{40}$' plans/test-levels/records/audit.md && grep -q '^ci-command: ' plans/test-levels/records/audit.md && grep -Eq '^run-3-seconds: [0-9.]+$' plans/test-levels/records/audit.md && (grep -q '^result: pass$' plans/test-levels/records/audit.md || grep -q '^report-split: yes$' plans/test-levels/records/audit.md) && python3 scripts/build_indexes.py --check && python3 scripts/plan_preflight.py plans/test-levels && python3 scripts/check_context.py && git diff --check
+claimed_by: ""
+claimed_at: ""
+evidence: ""
+---
+
+# Audit the base state and the test IDs
+
+## Change
+
+- Run `python3 scripts/build_indexes.py` first. It lists the plan `test-levels` in `plans/AGENTS.md`. Commit.
+- Find the runner (see `plan.md`). Check that `plans/test-scheduling/pilot/audit.py` and `lib/suite_ids.py` exist there. If not, set this step `blocked`.
+- Find the command of the full suite: the one that the hosted workflow runs.
+- Run the audit with the suite command of this repository. It makes three runs. Write the record in a scratch directory:
+  `python3 -I <runner>/plans/test-scheduling/pilot/audit.py --target . --suite-cmd "<the suite command>" --out <scratch>/audit.md --scratch <new empty directory>`
+- Copy the record to `plans/test-levels/records/audit.md`. Add a section `## Notes` after the last line. List each test that hosted CI does not run, and each command that you could not run on the host. Write `none` if there is nothing.
+- If the tool reports `report-split: yes` (exit 2), keep the record as it is. Then do not guess a fix here. Say so in the notes.
+- If the three ID lists differ (`ids-equal: no`, exit 1), do not run again to get a pass. Set this step `blocked` and write the `id-differs` lines in "Resume notes".
+
+## Do not change
+
+- Any file of the repository except the record, the index and this step file. The gate.
+- The code of the repository or its tests.
+
+## Already done by earlier steps
+
+- None. This is the first step.
+
+## Done when
+
+- The gate passes.
+- Record the revision, the command and the result in "Resume notes".
+
+## Record
+
+Set `status: done`. Fill `evidence` with the gate command, the result and the date.
+If you cannot finish, write "Resume notes" below. Keep the status `in_progress`.
+
+## Resume notes
+
+(none)

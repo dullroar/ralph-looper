@@ -1,6 +1,6 @@
 ---
 id: 16-pilot-lessons
-status: pending
+status: done
 depends_on: [15-pilot-run]
 touches:
   - plans/test-scheduling/records/pilot-lessons.md
@@ -8,9 +8,9 @@ touches:
   - plans/test-scheduling/fleet
 lane: none
 gate: test -s plans/test-scheduling/records/pilot-lessons.md && grep -q '^## Recommendation' plans/test-scheduling/records/pilot-lessons.md && python3 plans/test-scheduling/fleet/render.py --self-test && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T15:16:54Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Record the pilot results and assign each remaining target

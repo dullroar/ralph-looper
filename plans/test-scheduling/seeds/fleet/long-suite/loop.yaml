@@ -1,0 +1,7 @@
+# Run settings for the test-levels plan. The steps run one after the other.
+# A step may run the full suite more than once, so the timeouts are long.
+jobs: 1
+max_attempts: 3
+max_step_usd: 10
+step_timeout_minutes: 60
+gate_timeout_minutes: 60
