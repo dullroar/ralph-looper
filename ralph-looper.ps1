@@ -8,6 +8,7 @@
 #        ./ralph-looper.ps1 -Repo PATH -Plan NAME -Reconcile STEP -PlanHead SHA -Reason TEXT [-VerifyOnly]
 #        ./ralph-looper.ps1 -Repo PATH -Plan NAME -ReconcileStatus STEP   (read-only)
 #        ./ralph-looper.ps1 -Repo PATH -Plan NAME -Evidence   (read-only: the evidence status of the plan head)
+#        ./ralph-looper.ps1 -Repo PATH -Plan NAME -Check regression|full   (run a level on the plan head now)
 #
 # A step can name its executor in front matter: `agent:` (claude, codex, copilot, local, script,
 # operator), `fallback:` and `run:` (for script steps). See docs/routing.md. The driver reads
@@ -40,8 +41,18 @@
 # gate and the scope check, a step that owes the regression or full level runs it before the merge (lib/usage.py
 # --escalate), with the log logs/check-<step>-<level>.out and an evidence record of kind escalation. A failed
 # owed check fails the attempt at the stage `escalation`. -Reconcile -VerifyOnly runs it too.
+# Between batches, with the driver lock held and no worker running, lib/checkpoint.py decides if a regression checkpoint
+# is due: `regression_every` merged steps (loop.yaml, default 0) since the last fresh record, or a merged step that ran
+# its owed level beside batch peers. The level runs in a detached worktree of the plan head (WORK/checkpoint/tree) and
+# writes an evidence record of kind checkpoint. A failure runs the level on each merge since the last fresh record,
+# prints `CHECKPOINT FAILED: regression at <commit>; first failing merge: <step> <commit>; log: <file>`, starts no
+# worker, counts no attempt and exits 13. The next run checks again and goes on only after a pass.
+# When all steps are done and the target has test-levels.toml, the driver looks for a fresh acceptance record (kind
+# acceptance, level full, tree of the plan head). Without one it runs the full level with its test IDs. A pass prints
+# `ACCEPTED: full at <commit> tree <tree>` (exit 0). A failure prints `ACCEPTANCE FAILED` and exits 13.
+# -Check LEVEL runs a level on the plan head now (record of kind manual). Exit 0 or 13. It starts no worker.
 # Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked (also an amended or held step),
-#             12 waiting for operator, 75 usage limit (handoff).
+#             12 waiting for operator, 13 a checkpoint, acceptance or -Check failed, 75 usage limit (handoff).
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
@@ -53,7 +64,7 @@ param(
     [int]$MaxIterations = 1000,
     [switch]$Status, [switch]$Pause, [switch]$Resume, [switch]$Capabilities,
     [string]$Reconcile = '', [string]$PlanHead = '', [string]$Reason = '', [switch]$VerifyOnly,
-    [string]$ReconcileStatus = '', [switch]$Evidence,
+    [string]$ReconcileStatus = '', [switch]$Evidence, [string]$Check = '',
     [string]$Peers = '',    # internal: the other steps of the batch, separated by commas
     [string]$Worker = '',   # internal: run one step in this process
     [string]$Checked = ''   # internal: the plan commit that passed the preflight
@@ -62,9 +73,10 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if ($Capabilities) {
-    'step-agent', 'operator-step', 'script-step', 'local-agent', 'gate-from-plan-branch', 'touches-enforced', 'early-stop', 'evidence-records', 'test-levels' | ForEach-Object { Write-Output $_ }
+    'step-agent', 'operator-step', 'script-step', 'local-agent', 'gate-from-plan-branch', 'touches-enforced', 'early-stop', 'evidence-records', 'test-levels', 'checkpoints' | ForEach-Object { Write-Output $_ }
     exit 0
 }
+if ($Check -and $Check -notin 'regression', 'full') { [Console]::Error.WriteLine('ralph-looper: -Check needs regression or full'); exit 2 }
 if (-not $Plan) { Write-Error 'ralph-looper: -Plan is required'; exit 2 }
 if ($VerifyOnly -and -not $Reconcile) { [Console]::Error.WriteLine('ralph-looper: -VerifyOnly needs -Reconcile'); exit 2 }
 if ($Agent -notin 'claude', 'codex', 'copilot', 'local') { Write-Error "ralph-looper: unknown -Agent '$Agent'"; exit 2 }
@@ -136,6 +148,7 @@ if ($ReconcileStatus) {
 
 $StepTimeoutMin = [double](Get-Cfg 'step_timeout_minutes' '45')
 $GateTimeoutMin = [double](Get-Cfg 'gate_timeout_minutes' '15')
+$RegressionEvery = Get-Cfg 'regression_every' '0'
 $MaxAttempts = [int](Get-Cfg 'max_attempts' '3')
 $MaxUsd = [double](Get-Cfg 'max_usd' '0')
 $MaxStepUsd = Get-Cfg 'max_step_usd' '6'
@@ -637,6 +650,24 @@ if ($Worker) { Invoke-Step $Worker; exit 0 }
 $LockHandle = Lock-File (Join-Path $Work '.lock') 0
 if (-not $LockHandle) { [Console]::Error.WriteLine("ralph-looper: another loop runs for $RepoName/$Plan (lock held)."); exit 3 }
 
+# Invoke-Checkpoint MODE [ARGS...] : lib/checkpoint.py for the plan commit in $checkedRev. Output goes to the log and the
+# console. Exit 0 = nothing due or passed, 13 = failed, other = error. The lock handle is not inherited.
+function Invoke-Checkpoint([string]$mode, [string[]]$more = @()) {
+    $lines = @(& $Py -I (Join-Path $Here 'lib/checkpoint.py') $mode $RepoRoot $Plan $Work $checkedRev '--shell' 'pwsh' `
+        '--default-timeout' $GateTimeoutMin.ToString([cultureinfo]::InvariantCulture) @more)
+    $code = $LASTEXITCODE
+    if ($lines.Count -gt 0) { Say-Block ($lines -join "`n") }
+    return $code
+}
+
+if ($Check) {   # run a level on the plan head now: no worker, no attempt
+    $checkedRev = "$(git -C $RepoRoot rev-parse "refs/heads/$Branch")".Trim()
+    $code = Invoke-Checkpoint 'check' @('--level', $Check)
+    if ($code -ne 0 -and $code -ne 13) { $code = 11 }
+    $LockHandle.Dispose()
+    exit $code
+}
+
 # ---- reconcile one step with a committed amendment (the driver lock is held) ----
 if ($Reconcile) {
     $lines = @(& $Py -I (Join-Path $Here 'lib/resume_step.py') --reconcile $RepoRoot $Plan $Work $Reconcile --plan-head $PlanHead --reason $Reason)
@@ -681,6 +712,10 @@ while ($true) {
         Say-Block ($levelsOut -join "`n")
         Say "LEVELS FAILED: no worker started. Correct test-levels.toml on $Branch, then run again."; $result = 11; break
     }
+    # Between batches no worker runs: a regression checkpoint can run now (lib/checkpoint.py). A failure stops the run.
+    $cpCode = Invoke-Checkpoint 'after-batch' @('--every', $RegressionEvery)
+    if ($cpCode -eq 13) { Say 'CHECKPOINT: no worker started. The orchestrator must repair the plan head, then run again.'; $result = 13; break }
+    elseif ($cpCode -ne 0) { Say "CHECKPOINT ERROR (exit $cpCode): no worker started."; $result = 11; break }
     $tree = Join-Path $Work 'preflight/tree'
     $pickDir = if (Test-Path $tree) { Join-Path $tree "plans/$Plan" } else { $PlanDir }
 
@@ -724,7 +759,11 @@ while ($true) {
         $summary = Invoke-Pick summary $pickDir; $code = $LASTEXITCODE
         Say "no step to run: $summary"
         if ($code -ne 0 -and $amended.Count -gt 0) { Say "WAITING FOR AMENDMENT RECONCILIATION: $($amended -join ' ') (not an operator gate)" }
-        if ($code -eq 0) { Say 'ALL STEPS DONE'; $result = 0 }
+        if ($code -eq 0) {
+            Say 'ALL STEPS DONE'; $result = 0
+            $accCode = Invoke-Checkpoint 'acceptance'   # a target without test-levels.toml: nothing to do
+            if ($accCode -eq 13) { $result = 13 } elseif ($accCode -ne 0) { $result = 11 }
+        }
         elseif ($waitingOps.Count -gt 0 -or $code -eq 12) { Say "WAITING FOR OPERATOR: $($waitingOps -join ' ') (do the action, then run again)"; $result = 12 }
         else { Say 'BLOCKED or waiting'; $result = 11 }
         break
