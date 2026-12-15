@@ -38,4 +38,8 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+Work revision: the commit that follows `aa10d287608924a7e99a8c99632b074546dd3a64` (seed files). The gate passed on it: the four `test -s` checks and `python3 scripts/check_context.py` (all `ok`).
+
+Commands, results and the runner commit (`56dc16426a2b`) are in `records/seed-check.md`. Summary: the template plan checker gives `0 error(s), 0 note(s)` on the seed. The picker lists `l01-declaration` as ready. `fanout.load_manifest` accepts the wave file. A dry run of the draft declaration in a scratch clone passed the full level (99 test IDs, 0 skipped, verdict `fresh`).
+
+Skipped checks (details and next verification in the record): `fanout.py ready` and `provision` (operator), a run of the four child steps (needs a worker), hosted CI on the template, the PowerShell form of the declaration. The operator must pass `--child-env RALPH_RUNNER` at step 13, so that `l04-verify` finds a runner with `lib/checkpoint.py`.
