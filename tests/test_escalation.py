@@ -195,7 +195,7 @@ def case_nothing(s):
     s.plan("nothing", ["01-x"])
     s.commit()
     r = s.run("nothing")
-    expect(s, "nothing", r, 0, 1, 1, [], "nothing owed")
+    expect(s, "nothing", r, 0, 1, 1, ["full1", "full2"], "nothing owed")
     check(not s.escalations("nothing"), "nothing owed: an escalation record exists")
 
 
@@ -203,7 +203,7 @@ def case_group_regression(s):
     s.plan("greg", ["01-x"], touches=["fixtures/a.txt"])
     s.commit()
     r = s.run("greg", write="fixtures/a.txt=one\\n")
-    expect(s, "greg", r, 0, 1, 1, ["regression"], "regression group")
+    expect(s, "greg", r, 0, 1, 1, ["regression", "full1", "full2"], "regression group")
     rec = esc_record(s, "greg", "regression", "shared fixtures")
     check(rec["exact"] is True and rec["role"] == "step" and rec["kind"] == "escalation", f"record: {rec}")
     data = levels.load(s.repo / "test-levels.toml")
@@ -220,14 +220,14 @@ def case_group_full(s):
     s.plan("gfull", ["01-x"], touches=["infra/x.txt"])
     s.commit()
     r = s.run("gfull", write="infra/x.txt=one\\n")
-    expect(s, "gfull", r, 0, 1, 1, ["full1", "full2"], "full group")
+    expect(s, "gfull", r, 0, 1, 1, ["full1", "full2"] * 2, "full group")
     rec = esc_record(s, "gfull", "full", "infrastructure")
     check(rec["ids"] and rec["ids"]["passed"] == 3 and rec["ids"]["failed"] == 0, f"ids wrong: {rec['ids']}")
     check(not s.escalations("gfull", "base"), "a base run without compare_ids")
 
 
 def case_planner_level(s):
-    for level, runs in (("regression", ["regression"]), ("full", ["full1", "full2"])):
+    for level, runs in (("regression", ["regression", "full1", "full2"]), ("full", ["full1", "full2"] * 2)):
         name = f"pl-{level}"
         s.plan(name, ["01-x"], front=f"test_level: {level}\n")
         s.commit()
@@ -309,7 +309,7 @@ def case_retired(s):
     s.plan("ret", ["01-x"], touches=["ids.txt"], retired="id\towner_id\treason\nt2\tt1\tcovered by t1\n")
     s.commit()
     r = s.run("ret", write="ids.txt=pass\\tt1\\npass\\tt3\\n")
-    expect(s, "ret", r, 0, 1, 1, ["full1", "full2", "full1", "full2"], "retired test with an owner")
+    expect(s, "ret", r, 0, 1, 1, ["full1", "full2"] * 3, "retired test with an owner")
     check(s.escalations("ret")[-1]["compare"]["result"] == "equal", "retired: compare result wrong")
 
 
@@ -317,7 +317,7 @@ def case_new_ids(s):
     s.plan("new", ["01-x"], touches=["ids.txt"])
     s.commit()
     r = s.run("new", write="ids.txt=" + IDS.replace("\n", "\\n").replace("\t", "\\t") + "pass\\tt4\\n")
-    expect(s, "new", r, 0, 1, 1, ["full1", "full2", "full1", "full2"], "new ID")
+    expect(s, "new", r, 0, 1, 1, ["full1", "full2"] * 3, "new ID")
     rec = esc_record(s, "new", "full", "id sensitive")
     base = s.escalations("new", "base")
     check(rec["compare"]["result"] == "equal" and rec["compare"]["base_fresh"] is False and len(base) == 1
@@ -331,7 +331,7 @@ def case_fresh_base(s):
     s.plan("fresh", ["01-x"], touches=["ids.txt"], loop="max_attempts: 2\n")
     s.commit()
     r = s.run("fresh", write="ids.txt=pass\\tt1\\npass\\tt3\\n", write2="ids.txt=" + IDS.replace("\n", "\\n").replace("\t", "\\t") + "pass\\tt4\\n")
-    expect(s, "fresh", r, 0, 2, 2, ["full1", "full2"] * 3, "fresh base")
+    expect(s, "fresh", r, 0, 2, 2, ["full1", "full2"] * 4, "fresh base")
     first, second = s.escalations("fresh")
     check(first["result"] == "fail" and second["result"] == "pass", f"records wrong: {first} {second}")
     check(first["compare"]["base_fresh"] is False and second["compare"]["base_fresh"] is True, "base not reused")

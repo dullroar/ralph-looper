@@ -48,8 +48,13 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-Status: the code is done. The gate fails only because of one test outside `touches`. Request for the orchestrator: amend
-this step (the existing amendment process) to add `tests/test_escalation.py` to `touches`. Then a worker can finish it.
+Attempt 3: `tests/test_escalation.py` expectations now include the acceptance run (`full1`, `full2`) at the end of each
+case that exits 0 with a counting full level. No case removed, no assertion weakened. Results, each run alone:
+`python3 tests/test_checkpoint.py` PASS (bash and pwsh), `python3 tests/test_escalation.py --driver both` PASS,
+`bash tests/run.sh` PASS, `which pwsh` found 7.7.1, `bash tests/run-pwsh.sh` PASS, `python3 scripts/check_context.py` ok.
+Skipped checks: none.
+
+Older notes (attempt 1, now solved):
 
 - Failing command: `bash tests/run.sh` (exit 1, section 11e; `python3 tests/test_escalation.py --driver bash` says
   `nothing owed: level runs ['full1', 'full2'], expected []`)
