@@ -29,7 +29,7 @@ git add -A; git commit -q -m init
 LOOP=(pwsh -NoProfile -File "$HERE/ralph-looper.ps1" -Repo "$R" -Plan pw)
 
 [ "$(pwsh -NoProfile -File "$HERE/ralph-looper.ps1" -Capabilities | paste -sd ' ' -)" = \
-  "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop evidence-records" ] || fail "capabilities"
+  "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop evidence-records test-levels" ] || fail "capabilities"
 
 echo "== 1. agent and script steps done; operator step waits (exit 12) =="
 rc=0; "${LOOP[@]}" > "$TMP/run1.out" 2>&1 || rc=$?
@@ -137,4 +137,6 @@ ev_count() { python3 -I -c 'import sys; print(sum(1 for l in open(sys.argv[1]) i
 git show plan/pw:plans/pw/steps/01-agent.md | grep -Eq '^evidence: gate passed [0-9-]+ at tree [0-9a-f]{12} \(driver-verified\)$' || fail "step evidence has no tree"
 echo "== 5. early stop: a stop, a repair and a kill between the failed attempt and its decision =="
 python3 -I "$HERE/tests/test_retry_policy.py" --driver pwsh --only smoke > "$TMP/early.out" 2>&1 || { cat "$TMP/early.out"; fail "early-stop cases (PowerShell driver)"; }
+echo "== 6. the owed level before the merge (tests/test_escalation.py has the cases) =="
+python3 -I "$HERE/tests/test_escalation.py" --driver pwsh > "$TMP/escalation.out" 2>&1 || { cat "$TMP/escalation.out"; fail "owed-level cases (PowerShell driver)"; }
 echo "PASS (PowerShell)"

@@ -71,12 +71,23 @@ class BashDriver(unittest.TestCase):
         return run.stdout.strip()
 
     def step(self, sid: str, root: Path | None = None, *, depends: str = "", extra: tuple[str, ...] = (),
-             lane: str = "none", status: str = "pending", agent: str = "", gate: str = "") -> None:
+             lane: str = "none", status: str = "pending", agent: str = "", gate: str = "",
+             test_level: str = "") -> None:
         touches = "".join(f"  - {t}\n" for t in (f"{sid}.out", f"{sid}.part", *extra))
         path = (root or self.repo) / f"plans/p/steps/{sid}.md"
         path.write_text(f"---\nid: {sid}\nstatus: {status}\ndepends_on: [{depends}]\ntouches:\n{touches}"
                         f"lane: {lane}\ngate: {gate or f'test -f {sid}.out'}\n"
-                        f"{f'agent: {agent}' + chr(10) if agent else ''}---\n# {sid}\n", encoding="utf-8")
+                        f"{f'agent: {agent}' + chr(10) if agent else ''}"
+                        f"{f'test_level: {test_level}' + chr(10) if test_level else ''}---\n# {sid}\n", encoding="utf-8")
+
+    def declare(self, command: str) -> Path:
+        """Commit a test-levels.toml with one regression command and one full command. Return the marker file."""
+        marker = self.tmp / "level-runs"
+        (self.repo / "test-levels.toml").write_text(
+            'schema_version = 1\n[levels.regression]\n'
+            f'commands = ["echo regression >> {marker}; {command}"]\ntimeout_minutes = 1\n'
+            f'[levels.full]\ncommands = ["echo full >> {marker}"]\ntimeout_minutes = 1\n', encoding="utf-8")
+        return marker
 
     def start(self, *ids: str) -> None:
         for sid in ids:
@@ -368,6 +379,36 @@ class BashDriver(unittest.TestCase):
         self.assertEqual(self.status_of("01-a"), "pending")
         self.assertEqual((self.work / "attempts/01-a").read_text().strip(), "1")
         self.assertTrue((self.work / "worktrees/01-a/01-a.part").is_file())
+
+    def test_amended_test_level_needs_reconciliation(self) -> None:
+        self.start("01-a")
+        head = self.retain()
+        base = self.base_of("01-a")
+        self.step("01-a", self.plan_wt, test_level="regression")
+        self.amend()
+        rc, out = self.run_loop()
+        self.assertEqual((rc, self.calls()), (11, []), out)
+        self.assert_amended(out, "test_level", base, head)
+        self.assert_kept(head)
+
+    def test_verify_only_runs_the_owed_level(self) -> None:
+        marker = self.declare("exit 1")
+        self.amended_step(gate="test -f 01-a.part", test_level="regression")
+        rc, out = self.reconcile(verify=True)
+        self.assertEqual(rc, 11, out)
+        self.assertIn("escalation check FAILED (regression level, rule test_level", out)
+        self.assertEqual(marker.read_text().split(), ["regression"])
+        self.assertEqual(self.status_of("01-a"), "pending")
+        self.assertEqual((self.work / "attempts/01-a").read_text().strip(), "1")
+        self.assertTrue((self.work / "worktrees/01-a/01-a.part").is_file())
+
+    def test_verify_only_merges_after_the_owed_level_passes(self) -> None:
+        marker = self.declare("true")
+        self.amended_step(gate="test -f 01-a.part", test_level="regression")
+        rc, out = self.reconcile(verify=True)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(marker.read_text().split(), ["regression"])
+        self.assertEqual(self.status_of("01-a"), "done")
 
     def test_verify_only_applies_the_amended_scope(self) -> None:
         self.start("01-a")

@@ -232,7 +232,10 @@ git show plan/script:plans/script/steps/01-s.md | grep -Eq '^evidence: gate pass
 echo "== 11d. early stop: a stop, a repair and a kill between the failed attempt and its decision =="
 python3 -I "$HERE/tests/test_retry_policy.py" --driver bash --only smoke > "$TMP/early.out" 2>&1 || { cat "$TMP/early.out"; fail "early-stop cases (bash driver)"; }
 
+echo "== 11e. the owed level before the merge (tests/test_escalation.py has the cases) =="
+python3 -I "$HERE/tests/test_escalation.py" --driver bash > "$TMP/escalation.out" 2>&1 || { cat "$TMP/escalation.out"; fail "owed-level cases (bash driver)"; }
+
 echo "== 12. --capabilities =="
-[ "$("$HERE/ralph-looper" --capabilities | paste -sd ' ' -)" = "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop evidence-records" ] || fail "capabilities"
+[ "$("$HERE/ralph-looper" --capabilities | paste -sd ' ' -)" = "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop evidence-records test-levels" ] || fail "capabilities"
 [ -z "$(git status --porcelain)" ] || fail "repo working tree dirty at the end"
 echo "PASS"

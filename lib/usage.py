@@ -32,6 +32,21 @@ The mode --record prints the attempt identity. It makes one if --attempt-id is e
                 [--committed-tree T --step-file REL] --gate-text TEXT --gate-exit N --gate-timeout true|false
                 --gate-ms N --peers ID,ID --cwd DIR [--spec-commit SHA] [--route R] [--attempt N] [--attempt-id ID]
 The mode --record-evidence writes one record (kind gate, level focused) to evidence.jsonl in DIR. See lib/evidence.py.
+       usage.py --levels-preflight --repo REPO --commit SHA
+The mode --levels-preflight checks test-levels.toml of the plan commit. Exit 0 = valid, 3 = no file (it prints the
+notice line), 1 = invalid (it prints the reasons).
+       usage.py --escalate --repo REPO --commit SHA --work DIR --plan P --step ID --cwd STEPDIR --step-file REL
+                [--test-level regression|full] [--shell bash|pwsh] [--default-timeout MIN] [--peers ID,ID]
+                [--route R] [--attempt N] [--attempt-id ID]
+The mode --escalate runs the owed level before a merge (design: plans/test-scheduling/design.md). It reads the declaration
+from the plan commit SHA and never from STEPDIR. It decides the owed level (lib/levels.py) from the changed paths of
+STEPDIR and from --test-level. If the step owes only the focused level, it prints nothing and exits 0. Else it runs
+the commands of the level in STEPDIR, with the timeout of the level, writes logs/check-<step>-<level>.out in DIR and
+writes one record of kind escalation to evidence.jsonl. With a rule that has compare_ids, it also gets the test IDs
+of the base tree (a fresh record, or one run in a scratch worktree) and of the step tree, and compares them with
+lib/suite_ids.py and plans/<plan>/retired-tests.tsv of the plan commit. A difference or unknown IDs fail the check.
+It prints one line. Exit 0 = passed or nothing owed, 1 = the check failed, 2 = the declaration is invalid or a tool
+failed (also a failure of the attempt).
 
 Prints the usage block (never the prompt) to stdout. The last line is `outcome: recorded|limit`.
 Cost: claude gives USD. copilot gives AI credits (USD is an estimate). codex gives tokens only.
@@ -41,11 +56,17 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import pathlib
+import platform
 import re
+import shutil
+import signal
 import subprocess
+import sys
+import tempfile
 import time
 import uuid
 
@@ -132,6 +153,236 @@ def record_evidence(a: argparse.Namespace) -> int:
     return 0
 
 
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def declaration_at(repo: str, commit: str):
+    """Return the bytes of test-levels.toml in COMMIT, or None if the commit has no such file."""
+    run = subprocess.run(["git", "-C", repo, "show", f"{commit}:test-levels.toml"], capture_output=True)
+    return run.stdout if run.returncode == 0 else None
+
+
+def load_declaration(levels, raw: bytes, folder: str):
+    """Write RAW as test-levels.toml in FOLDER and check it. Return (path, data). Raise ValueError if invalid."""
+    import tomllib
+    path = pathlib.Path(folder) / levels.DECLARATION
+    path.write_bytes(raw)
+    try:
+        return path, levels.load(path)
+    except (levels.Invalid, tomllib.TOMLDecodeError, OSError, UnicodeDecodeError) as exc:
+        raise ValueError(str(exc)) from exc
+
+
+def levels_preflight(a: argparse.Namespace) -> int:
+    sys.path.insert(0, str(HERE))
+    import levels
+    raw = declaration_at(a.repo, a.commit)
+    if raw is None:
+        print(f"levels: NOTICE: no test-levels.toml at {a.commit[:12]}. The plan head is NOT ACCEPTED by the driver.")
+        return 3
+    with tempfile.TemporaryDirectory(prefix="levels-decl-") as tmp:
+        try:
+            load_declaration(levels, raw, tmp)
+        except ValueError as exc:
+            print(f"levels: INVALID test-levels.toml at {a.commit[:12]}:\n{exc}")
+            return 1
+    return 0
+
+
+def run_commands(cwd: str, log: pathlib.Path, commands: list, shell: str, minutes: float) -> tuple[list, str]:
+    """Run the commands of a level in order, in CWD. Output goes to LOG. Stop at the first failure.
+
+    Return ([{exit, ms, timeout}], result) with the result pass, fail, timeout or error. The timeout is for the level."""
+    argv = (["pwsh", "-NoProfile", "-Command"] if shell == "pwsh" else ["bash", "-c"])
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    deadline = time.monotonic() + minutes * 60
+    done: list = []
+    result = "pass"
+    with open(log, "wb") as out:
+        for command in commands:
+            out.write(f"$ {command}\n".encode("utf-8"))
+            out.flush()
+            start, timed_out, code = time.monotonic(), False, 0
+            left = deadline - start
+            try:
+                if left <= 0:
+                    raise subprocess.TimeoutExpired(command, 0)
+                proc = subprocess.Popen([*argv, command], cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
+                                        stderr=subprocess.STDOUT, env=env, start_new_session=os.name != "nt")
+                try:
+                    code = proc.wait(timeout=left)
+                except subprocess.TimeoutExpired:
+                    if os.name == "nt":
+                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+                    else:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+                    raise
+            except subprocess.TimeoutExpired:
+                timed_out, code = True, 124
+            except OSError as exc:
+                out.write(f"cannot start the command: {exc.strerror}\n".encode("utf-8"))
+                done.append({"exit": 127, "ms": 0, "timeout": False})
+                return done, "error"
+            done.append({"exit": code, "ms": int((time.monotonic() - start) * 1000), "timeout": timed_out})
+            if timed_out or code != 0:
+                result = "timeout" if timed_out else "fail"
+                break
+    return done, result
+
+
+def collect_ids(cwd: str, spec: str, log: pathlib.Path, store: pathlib.Path):
+    """Return ({passed, failed, skipped, duplicate, digest}, "") or (None, reason) if the IDs are unknown."""
+    fmt, _, source = spec.partition(":")
+    store.parent.mkdir(parents=True, exist_ok=True)
+    run = subprocess.run([sys.executable, "-I", str(HERE / "suite_ids.py"), "collect", fmt,
+                          str(log) if fmt == "unittest-verbose" else source, "--out", str(store)],
+                         cwd=cwd, capture_output=True, text=True)
+    if run.returncode != 0:
+        return None, ((run.stderr or run.stdout).strip().splitlines() or ["unreadable report"])[-1]
+    m = {k: v for k, v in (p.split("=", 1) for p in run.stdout.split() if "=" in p)}
+    try:
+        return {"passed": int(m["pass"]), "failed": int(m["fail"]) + int(m["error"]), "skipped": int(m["skip"]),
+                "duplicate": int(m["duplicates"]), "digest": m["sha256"]}, ""
+    except (KeyError, ValueError):
+        return None, "unreadable summary of suite_ids.py"
+
+
+def level_record(a, kind_role: str, level: str, tree: str, tree_after: str, cwd: str, digests: tuple, commands: list,
+                 result: str, ids, rule: str, compare=None) -> None:
+    import evidence
+    try:
+        load = round(os.getloadavg()[0], 2)
+    except (AttributeError, OSError):
+        load = None
+    rec = {"kind": "escalation", "role": kind_role, "level": level, "plan": a.plan, "step": a.step, "tree": tree,
+           "exact": bool(tree) and tree == tree_after, "commit": git(cwd, "rev-parse", "HEAD"),
+           "spec_commit": a.commit, "command_digest": digests[0], "declaration_digest": digests[1],
+           "result": result, "commands": commands, "ids": ids, "rule": rule,
+           "conditions": {"peers": [p for p in a.peers.split(",") if p], "load1": load, "exclusive": False,
+                          "platform": f"{platform.system().lower()}-{platform.machine().lower()}"},
+           "route": a.route, "attempt": a.attempt}
+    if compare:
+        rec["compare"] = compare
+    if a.attempt_id:
+        rec["attempt_id"] = a.attempt_id
+    try:
+        evidence.write_record(a.work, rec)
+    except (evidence.Bad, OSError) as exc:
+        print(f"usage: evidence record not written: {exc}", file=sys.stderr)
+
+
+def base_ids(a, levels, lv, level, base_tree, digests, logs, rule):
+    """Test IDs and command times of the base tree. Return (list file, command times, fresh, reason)."""
+    import evidence
+    store = pathlib.Path(a.work) / "ids" / f"{base_tree}-{level}.tsv"
+    want = {"tree": base_tree, "level": level, "command_digest": digests[0], "declaration_digest": digests[1]}
+    verdict, _, rec = evidence.verdict(a.work, want)
+    if (verdict == "fresh" and rec and isinstance(rec.get("ids"), dict) and store.is_file()
+            and hashlib.sha256(store.read_bytes()).hexdigest() == rec["ids"].get("digest")):
+        return store, [c.get("ms") for c in rec.get("commands") or []], True, ""
+    folder = pathlib.Path(a.work) / "escalation" / f"{a.step}-base"
+    subprocess.run(["git", "-C", a.repo, "worktree", "remove", "--force", str(folder)], capture_output=True)
+    shutil.rmtree(folder, ignore_errors=True)
+    subprocess.run(["git", "-C", a.repo, "worktree", "prune"], capture_output=True)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    made = subprocess.run(["git", "-C", a.repo, "worktree", "add", "-q", "--detach", str(folder), a.commit],
+                          capture_output=True, text=True)
+    if made.returncode != 0:
+        return None, [], False, "cannot make the base worktree"
+    try:
+        log = logs / f"check-{a.step}-{level}-base.out"
+        commands, result = run_commands(str(folder), log, lv["commands"], a.shell, a.minutes)
+        after = evidence.tree_of(folder)
+        ids, why = (collect_ids(str(folder), lv["ids"], log, store) if result == "pass" else (None, "the base run failed"))
+        level_record(a, "base", level, base_tree, after, str(folder), digests, commands, result, ids, rule)
+        if ids is None:
+            return None, [c["ms"] for c in commands], False, f"unknown IDs of the base tree: {why}"
+        return store, [c["ms"] for c in commands], False, ""
+    finally:
+        subprocess.run(["git", "-C", a.repo, "worktree", "remove", "--force", str(folder)], capture_output=True)
+        shutil.rmtree(folder, ignore_errors=True)
+        subprocess.run(["git", "-C", a.repo, "worktree", "prune"], capture_output=True)
+
+
+def escalate(a: argparse.Namespace) -> int:
+    sys.path.insert(0, str(HERE))
+    import evidence
+    import levels
+    raw = declaration_at(a.repo, a.commit)
+    if raw is None:
+        return 0   # a target without the declaration works as before
+    if a.test_level not in ("", "regression", "full"):
+        print(f"escalation check FAILED (test_level '{a.test_level}' is not regression or full)")
+        return 2
+    with tempfile.TemporaryDirectory(prefix="levels-decl-") as tmp:
+        try:
+            decl, data = load_declaration(levels, raw, tmp)
+        except ValueError as exc:
+            print(f"escalation check FAILED (test-levels.toml at {a.commit[:12]} is invalid: {exc.splitlines()[0]})")
+            return 2
+        base_tree = git(a.repo, "rev-parse", f"{a.commit}^{{tree}}")
+        tree = evidence.tree_of(a.cwd)
+        changed = [p for p in tree_paths(a.cwd, base_tree, tree) if p != a.step_file]
+        owed = levels.owed(data, decl, changed, a.test_level or None)
+        if owed["level"] == "focused":
+            return 0
+        level, rule = owed["level"], owed["rule"]
+        if level not in data["levels"]:
+            level = "full"   # the stronger level, if the declaration has no regression level
+        lv = data["levels"][level]
+        a.minutes = float(lv.get("timeout_minutes") or a.default_timeout)
+        digests = (levels.commands_digest(lv), hashlib.sha256(raw).hexdigest())
+        logs = pathlib.Path(a.work) / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        log = logs / f"check-{a.step}-{level}.out"
+        shown = f"{level} level, rule {rule}"
+        commands, result = run_commands(a.cwd, log, lv["commands"], a.shell, a.minutes)
+        tree_after = evidence.tree_of(a.cwd)
+        ids, why, compare, reason = None, "", None, ""
+        if result == "pass" and lv.get("ids"):
+            ids, why = collect_ids(a.cwd, lv["ids"], log, pathlib.Path(a.work) / "ids" / f"{tree}-{level}.tsv")
+        if result != "pass":
+            last = commands[-1] if commands else {}
+            reason = ("timeout" if result == "timeout" else f"command {len(commands)} exit {last.get('exit')}")
+        elif owed["compare_ids"]:
+            compare = {"result": "unknown", "base_ms": [], "step_ms": [c["ms"] for c in commands], "base_fresh": False}
+            if not lv.get("ids"):
+                reason = "unknown IDs: the level has no ids source"
+            elif ids is None:
+                reason = f"unknown IDs of the step tree: {why}"
+            else:
+                before, base_ms, fresh, why = base_ids(a, levels, lv, level, base_tree, digests, logs, rule)
+                compare.update(base_ms=base_ms, base_fresh=fresh)
+                if before is None:
+                    reason = why
+                else:
+                    cmd = [sys.executable, "-I", str(HERE / "suite_ids.py"), "compare", str(before),
+                           str(pathlib.Path(a.work) / "ids" / f"{tree}-{level}.tsv")]
+                    retired = subprocess.run(["git", "-C", a.repo, "show",
+                                              f"{a.commit}:plans/{a.plan}/retired-tests.tsv"], capture_output=True)
+                    retired_file = pathlib.Path(tmp) / "retired-tests.tsv"
+                    if retired.returncode == 0:
+                        retired_file.write_bytes(retired.stdout)
+                        cmd += ["--retired", str(retired_file)]
+                    cmp_run = subprocess.run(cmd, capture_output=True, text=True)
+                    with open(log, "a", encoding="utf-8") as f:
+                        f.write(f"$ suite_ids.py compare (base tree, step tree)\n{cmp_run.stdout}{cmp_run.stderr}")
+                    compare["result"] = {0: "equal", 1: "different"}.get(cmp_run.returncode, "unknown")
+                    if cmp_run.returncode != 0:
+                        first = next((x for x in cmp_run.stdout.splitlines() if not x.startswith("NEW ")), "")
+                        reason = (f"test IDs differ ({first})" if cmp_run.returncode == 1
+                                  else "unknown IDs (the comparison could not read a list)")
+            if reason:
+                result = "fail"
+        level_record(a, "step", level, tree, tree_after, a.cwd, digests, commands, result, ids, rule, compare)
+        if reason:
+            print(f"escalation check FAILED ({shown}: {reason}; see logs/{log.name})")
+            return 1
+        print(f"escalation check passed ({shown})")
+        return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--agent", default="")
@@ -173,7 +424,22 @@ def main() -> int:
     ap.add_argument("--step-file", default="")
     ap.add_argument("--spec-commit", default="")
     ap.add_argument("--peers", default="")
+    ap.add_argument("--escalate", action="store_true")
+    ap.add_argument("--levels-preflight", action="store_true")
+    ap.add_argument("--repo", default="")
+    ap.add_argument("--commit", default="")
+    ap.add_argument("--test-level", default="")
+    ap.add_argument("--shell", choices=("bash", "pwsh"), default="bash")
+    ap.add_argument("--default-timeout", type=float, default=15)
     a = ap.parse_args()
+    if a.levels_preflight or a.escalate:
+        if not (a.repo and a.commit):
+            ap.error("--repo and --commit are required")
+        if a.levels_preflight:
+            return levels_preflight(a)
+        if not (a.work and a.plan and a.step and a.cwd != "." and a.step_file):
+            ap.error("--escalate needs --work, --plan, --step, --cwd and --step-file")
+        return escalate(a)
     if a.record_evidence:
         if not a.work:
             ap.error("--work is required with --record-evidence")

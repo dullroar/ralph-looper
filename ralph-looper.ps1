@@ -35,6 +35,11 @@
 # Each driver gate writes one evidence record (level focused) to evidence.jsonl in the work directory, and
 # the gate time to the usage ledger. The step evidence names the checked tree. See lib/evidence.py.
 # -Evidence prints the report of `lib/evidence.py status` for the plan head. It starts no worker and runs no gate.
+# test-levels.toml is read from the plan commit of the step, never from the step worktree. It is checked before a
+# dispatch (an invalid file starts no worker: exit 11; a missing file gives a notice one time for each run). After the
+# gate and the scope check, a step that owes the regression or full level runs it before the merge (lib/usage.py
+# --escalate), with the log logs/check-<step>-<level>.out and an evidence record of kind escalation. A failed
+# owed check fails the attempt at the stage `escalation`. -Reconcile -VerifyOnly runs it too.
 # Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked (also an amended or held step),
 #             12 waiting for operator, 75 usage limit (handoff).
 #Requires -Version 7.0
@@ -57,7 +62,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if ($Capabilities) {
-    'step-agent', 'operator-step', 'script-step', 'local-agent', 'gate-from-plan-branch', 'touches-enforced', 'early-stop', 'evidence-records' | ForEach-Object { Write-Output $_ }
+    'step-agent', 'operator-step', 'script-step', 'local-agent', 'gate-from-plan-branch', 'touches-enforced', 'early-stop', 'evidence-records', 'test-levels' | ForEach-Object { Write-Output $_ }
     exit 0
 }
 if (-not $Plan) { Write-Error 'ralph-looper: -Plan is required'; exit 2 }
@@ -334,6 +339,22 @@ function Write-GateEvidence([hashtable]$a, [string]$result, [string]$gate, [stri
     $out = "$(& $Py -I $Usage @list 2>> (Join-Path $Work 'logs/evidence.err'))".Trim()
     if ($out -like 'inexact*') { $a.EvidenceNote = $out.Substring(7).Trim() }
 }
+# After the gate and the scope check: run the level that the step owes (lib/usage.py --escalate). Returns a hashtable
+# with Ok (exit 0: nothing owed or the level passed) and Message (the one line that the tool prints).
+function Invoke-Escalation([hashtable]$a, [string]$cwd, [string]$startRev, [string]$rel, [string]$testLevel) {
+    $peerList = @($Peers -split ',' | Where-Object { $_ -and $_ -ne $a.Sid }) -join ','
+    $list = @('--escalate', '--repo', $RepoRoot, '--commit', $startRev, '--work', $Work, '--plan', $Plan, '--step', $a.Sid, '--route', $a.Route,
+        '--attempt', $a.Number, '--cwd', $cwd, '--step-file', $rel, '--shell', $(if ($GateShell -eq 'bash') { 'bash' } else { 'pwsh' }),
+        '--default-timeout', $GateTimeoutMin.ToString([cultureinfo]::InvariantCulture))
+    # An empty value is left out: older PowerShell 7 builds drop an empty argument.
+    if ($peerList) { $list += @('--peers', $peerList) }
+    if ($a.Id) { $list += @('--attempt-id', $a.Id) }
+    if ($testLevel) { $list += @('--test-level', $testLevel) }
+    $msg = "$(& $Py -I $Usage @list 2>> (Join-Path $Work 'logs/evidence.err'))".Trim()
+    $rc = $LASTEXITCODE
+    if ($rc -ne 0 -and -not $msg) { $msg = "escalation check FAILED (exit $rc; see logs/evidence.err)" }
+    return @{ Ok = ($rc -eq 0); Message = $msg }
+}
 function Get-GateSuffix([hashtable]$a) { if ($a.EvidenceNote) { " EVIDENCE NOT EXACT: $($a.EvidenceNote)" } else { '' } }
 
 # After Merge-Step. Record a merge only if Git shows new work on the plan branch.
@@ -560,6 +581,14 @@ function Invoke-Verify {
         Register-Failure 'scope' "$sid changed files outside touches: $bad"
         $buf -join "`n"; return
     }
+    # The level that the step owes (the declaration of the plan commit, never the step copy). See lib/levels.py.
+    $esc = Invoke-Escalation $a $swt $startRev $rel (Get-Field $spec 'test_level')
+    if (-not $esc.Ok) {
+        Write-GateEvidence $a 'pass' $gate $swt $startRev $rel
+        Register-Failure 'escalation' "$sid $($esc.Message)"
+        $buf -join "`n"; return
+    }
+    if ($esc.Message) { $buf.Add("$sid $($esc.Message)") }
     Invoke-Pick set $sfile status done
     Invoke-Pick set $sfile claimed_by "$exe $(if ($model) { $model } else { 'cli-default' })"
     Invoke-Pick set $sfile claimed_at (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
@@ -628,6 +657,7 @@ if ($Reconcile) {
 Say "start: repo=$RepoName plan=$Plan agent=$Agent jobs=$Jobs work=$Work"
 $iter = 0; $stall = 0; $result = 0
 $skip = @(); $waitingOps = @()   # steps not to start again in this run: operator steps that wait, agents not available
+$levelsSaid = $false
 $notes = @(); $amended = @(); $said = @()   # retained steps that must not start (checked again in each batch)
 $session = "$PID-$([DateTime]::UtcNow.Ticks)"   # a new process checks the plan again
 while ($true) {
@@ -642,6 +672,15 @@ while ($true) {
     $preflightRc = $LASTEXITCODE
     if ($report.Count -gt 0) { Say-Block ($report -join "`n") }
     if ($preflightRc -ne 0) { Say "PREFLIGHT FAILED: no worker started. Correct the plan or the checker on $Branch, then run again."; $result = 11; break }
+    # The level declaration of the plan commit is checked before any dispatch. A missing file is a notice, one time for each run.
+    $levelsOut = @(& $Py -I $Usage --levels-preflight --repo $RepoRoot --commit $checkedRev)
+    $levelsRc = $LASTEXITCODE
+    if ($levelsRc -eq 3) {
+        if (-not $levelsSaid) { Say-Block ($levelsOut -join "`n"); $levelsSaid = $true }
+    } elseif ($levelsRc -ne 0) {
+        Say-Block ($levelsOut -join "`n")
+        Say "LEVELS FAILED: no worker started. Correct test-levels.toml on $Branch, then run again."; $result = 11; break
+    }
     $tree = Join-Path $Work 'preflight/tree'
     $pickDir = if (Test-Path $tree) { Join-Path $tree "plans/$Plan" } else { $PlanDir }
 
