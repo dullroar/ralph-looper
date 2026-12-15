@@ -51,6 +51,18 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
+Attempt 3 (after the orchestrator decisions):
+
+- Done: `MANUAL` in `scripts/run_runner_tests.py` has the three scripts. `tests/test_long_run.py` `withheld_repair` now expects 2 launches, with a comment for the stop rule of 03b. `docs/orchestration.md` example `04-close` does not state 3 launches (only "attempt 1/3"), so it is unchanged.
+- `default` group: all files pass except `test_target_preflight.py`. Run took about 10 minutes.
+- Failing command: `python3 scripts/run_runner_tests.py default` (exit 1, `test_a_passing_result_is_used_again_for_equal_inputs`, both shells: `(11, 1) != (10, 1)`). The driver now ends with exit 11 and prints "levels: NOTICE: no test-levels.toml ... The plan head is NOT ACCEPTED by the driver", because the scratch target of that test has no declaration. The test expects exit 10. `tests/test_target_preflight.py` is outside `touches`.
+- Not run in this attempt: the `long-run` group (after the change of `withheld_repair`), the full gate, `check_context.py`, the commit of the replay record.
+- Observed phase: gate.
+- Missing permission or path: `tests/test_target_preflight.py` (fix: give the scratch target a declaration, or expect exit 11). The orchestrator must amend `touches` or decide.
+- Next verification: after the amendment, `python3 scripts/run_runner_tests.py long-run`, then the full gate.
+
+Earlier attempt:
+
 The work is written. The gate cannot pass. Evidence is in `plans/test-scheduling/records/replay.md`.
 
 - Written: `tests/test_schedule_replay.py` (both shells, criteria 1 to 6 and 10), `records/replay.md`.
