@@ -124,6 +124,73 @@ class CollectTests(Base):
 PREFIX = "inventory does not match the suite summary:"
 
 
+class PytestVerboseTests(Base):
+    """`pytest -v` rows must match the final summary line of pytest."""
+
+    def test_clean_log(self):
+        out, summary = self.collect("pytest-verbose", FIX / "pytest-verbose-clean.txt")
+        rows = out.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(rows), 11)
+        for row in ("pass\ttests/test_sample.py::test_add[1-2-3]", "pass\ttests/test_sample.py::test_add[2-2-4]",
+                    "fail\ttests/test_sample.py::test_fail", "skip\ttests/test_sample.py::test_skip",
+                    "skip\ttests/test_sample.py::test_xfail", "pass\ttests/test_sample.py::TestBox::test_open",
+                    "error\ttests/test_setup.py::test_needs_fixture"):
+            self.assertIn(row, rows)
+        # A teardown error is a second row of the same test, and the short summary adds no row.
+        self.assertIn("pass\ttests/test_setup.py::test_teardown_breaks", rows)
+        self.assertIn("error\ttests/test_setup.py::test_teardown_breaks", rows)
+        self.assertIn("total=11 pass=6 fail=1 error=2 skip=2 duplicates=1 sha256=", summary)
+
+    def test_logger_lines_between_results_are_ignored(self):
+        out, summary = self.collect("pytest-verbose", FIX / "pytest-verbose-logs.txt")
+        self.assertIn("total=3 pass=2 fail=1 error=0 skip=0", summary)
+        self.assertNotIn("INFO", out.read_text(encoding="utf-8"))
+
+    def test_xdist_lines(self):
+        log = self.write("x.log", "[gw0] [ 50%] PASSED tests/t.py::test_a\n[gw1] [100%] FAILED tests/t.py::test_b\n"
+                                  "=== 1 failed, 1 passed in 0.1s ===\n")
+        out, _ = self.collect("pytest-verbose", log)
+        self.assertEqual(out.read_text(encoding="utf-8"), "pass\ttests/t.py::test_a\nfail\ttests/t.py::test_b\n")
+
+    def test_xpass_is_pass_unless_the_summary_counts_it_as_failed(self):
+        row = "tests/t.py::test_a XPASS                                  [100%]\n"
+        out, _ = self.collect("pytest-verbose", self.write("a.log", row + "=== 1 xpassed in 0.1s ===\n"))
+        self.assertEqual(out.read_text(encoding="utf-8"), "pass\ttests/t.py::test_a\n")
+        out, _ = self.collect("pytest-verbose", self.write("b.log", row + "=== 1 failed in 0.1s ===\n"))
+        self.assertEqual(out.read_text(encoding="utf-8"), "fail\ttests/t.py::test_a\n")
+
+    def test_other_summary_words_are_not_counted(self):
+        log = self.write("w.log", "tests/t.py::test_a PASSED [100%]\n=== 1 passed, 2 deselected, 3 warnings in 0.1s ===\n")
+        self.collect("pytest-verbose", log)
+
+    def fail_case(self, source):
+        out = self.tmp / "never.tsv"
+        code, stdout, stderr = run("collect", "pytest-verbose", source, "--out", out)
+        self.assertEqual(code, 2, stderr)
+        self.assertEqual(stdout, "")
+        self.assertEqual(len(stderr.strip().splitlines()), 1, stderr)
+        self.assertFalse(out.exists())
+        return stderr
+
+    def test_summary_that_disagrees(self):
+        stderr = self.fail_case(FIX / "pytest-verbose-mismatch.txt")
+        self.assertTrue(stderr.startswith(PREFIX), stderr)
+        self.assertIn("passed parsed 2, summary 3", stderr)
+
+    def test_no_summary(self):
+        stderr = self.fail_case(FIX / "pytest-verbose-nosummary.txt")
+        self.assertTrue(stderr.startswith(PREFIX), stderr)
+
+    def test_two_summaries(self):
+        text = (FIX / "pytest-verbose-logs.txt").read_text(encoding="utf-8")
+        stderr = self.fail_case(self.write("two.txt", text + text))
+        self.assertTrue(stderr.startswith(PREFIX), stderr)
+
+    def test_quiet_output_has_no_rows(self):
+        stderr = self.fail_case(FIX / "pytest-quiet.txt")
+        self.assertIn("no test", stderr)
+
+
 class SummaryTests(Base):
     """The inventory of a verbose unittest report must match the summary of the suite."""
 

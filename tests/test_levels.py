@@ -142,6 +142,7 @@ class Validate(Base):
     def test_good_ids_forms(self):
         self.check(VALID.replace('"unittest-verbose"', '"junit:out/*.xml"'), 0)
         self.check(VALID.replace('"unittest-verbose"', '"lines:out/ids.tsv"'), 0)
+        self.check(VALID.replace('"unittest-verbose"', '"pytest-verbose"'), 0)
 
     def test_bad_ci_only(self):
         self.check(VALID.replace('ci_only = ["python3 scripts/secret_guard.py --range"]', "ci_only = 3"), 1, "ci_only")

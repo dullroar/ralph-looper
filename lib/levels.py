@@ -48,7 +48,7 @@ TOP_KEYS = {"schema_version", "levels", "escalate", "contract"}
 LEVEL_KEYS = {"commands", "timeout_minutes", "exclusive", "ids", "ci_workflow", "ci_only"}
 ESCALATE_KEYS = {"reason", "paths", "level", "compare_ids"}
 CONTRACT_KEYS = {"name", "paths", "check", "consumers"}
-IDS_FORM = re.compile(r"^(unittest-verbose|junit:\S.*|lines:\S.*)$")
+IDS_FORM = re.compile(r"^(unittest-verbose|pytest-verbose|junit:\S.*|lines:\S.*)$")
 
 
 class Invalid(Exception):
@@ -81,7 +81,7 @@ def check_level(name: str, lv, errors: list[str]) -> None:
     if "exclusive" in lv and not isinstance(lv["exclusive"], bool):
         errors.append(f"{where}.exclusive: must be true or false")
     if "ids" in lv and not (isinstance(lv["ids"], str) and IDS_FORM.match(lv["ids"])):
-        errors.append(f"{where}.ids: must be unittest-verbose, junit:<glob> or lines:<file>")
+        errors.append(f"{where}.ids: must be unittest-verbose, pytest-verbose, junit:<glob> or lines:<file>")
     if "ci_workflow" in lv and not (isinstance(lv["ci_workflow"], str) and lv["ci_workflow"]):
         errors.append(f"{where}.ci_workflow: must be a non-empty string")
     if "ci_only" in lv and not is_str_list(lv["ci_only"], allow_empty=True):

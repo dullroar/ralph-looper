@@ -25,7 +25,7 @@ An unknown key or an unknown level is an error.
 | `commands` | list of strings | Commands that run in order. The level passes only if each command exits 0. Needs at least one. |
 | `timeout_minutes` | positive integer | Time limit for the level. |
 | `exclusive` | true or false | `true`: only one exclusive check runs on the host at a time. Default `false`. |
-| `ids` | string | Where the test IDs are: `unittest-verbose`, `junit:<glob>` or `lines:<file>`. |
+| `ids` | string | Where the test IDs are: `unittest-verbose`, `pytest-verbose`, `junit:<glob>` or `lines:<file>`. |
 | `ci_workflow` | string | The hosted workflow file that a parity test compares with this level. |
 | `ci_only` | list of strings | Command prefixes that run only in hosted CI. |
 | `[[escalate]]` | array of tables | Rules that ask for a higher level. See below. |
@@ -41,6 +41,8 @@ An `escalate` rule has these keys:
 | `compare_ids` | true or false | `true`: the test IDs before and after must be equal. Default `false`. |
 
 `ids = "unittest-verbose"` needs a report that only the test runner writes. `suite_ids.py collect` checks the rows against the summary of the run (`Ran N tests`, then `OK` or `FAILED (...)`). A test with subtests is one test, as `unittest` counts it. Each subtest result counts in its own status. Generated classes (`<locals>`) and fixture records are read: a fixture record (`setUpClass`, `tearDownClass`, `setUpModule`, `tearDownModule`) is a row but not a test. If the counts differ, or the summary is missing or not unique, `collect` prints a line that starts with `inventory does not match the suite summary:` and exits 2. It writes no list. The cause is often that the suite writes logs to the same stream. Then write the `TextTestRunner` output to its own stream or file and print it after the suite finishes. Keep the same discovery and exit status. The outer command and the hosted gate do not change.
+
+`ids = "pytest-verbose"` reads the result lines of `pytest -v` (`<nodeid> PASSED [ 50%]`). The suite command must run pytest with `-v`: pytest prints no test IDs with `-q` or with the default output, and `collect` then finds no test. `collect` checks the rows against the one final summary line of pytest (`3 failed, 10 passed, 1 xfailed in 1.2s`). The same mismatch message and exit code apply. `XFAIL` is a skip. A setup or teardown error is a row of its own, as pytest counts it. The `short test summary info` section is not read. If the suite runs in a container, read the report from standard output: a JUnit file in the container does not reach the host.
 
 A `contract` rule has these keys. All four are required.
 

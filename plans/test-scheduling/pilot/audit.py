@@ -6,7 +6,7 @@ The tool fails (exit 1) if the three ID lists differ, or if a run fails. It fail
 `lib/suite_ids.py collect` refuses a report because the rows do not match the summary of the suite. Then the record says
 `report-split: yes`: the Declare step must write the runner report to its own stream, with the same discovery and exit status.
 
-  audit.py --target REPO --suite-cmd CMD --out RECORD [--ids unittest-verbose] [--runs 3] [--scratch DIR] [--keep]
+  audit.py --target REPO --suite-cmd CMD --out RECORD [--ids unittest-verbose|pytest-verbose] [--runs 3] [--scratch DIR] [--keep]
 
 The runs happen in a scratch clone. The tool reads the target and writes only in the scratch directory and RECORD.
 It needs no credential and no network. Python standard library only.
@@ -76,8 +76,8 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     common.add_target_args(p)
     p.add_argument("--suite-cmd", required=True, help="the command of the full suite; it prints the report")
-    p.add_argument("--ids", default="unittest-verbose", choices=["unittest-verbose"],
-                   help="the ID format (a verbose unittest log; other formats need a report file)")
+    p.add_argument("--ids", default="unittest-verbose", choices=["unittest-verbose", "pytest-verbose"],
+                   help="the ID format (a verbose unittest or pytest log; other formats need a report file)")
     p.add_argument("--runs", type=int, default=3)
     args = p.parse_args(argv)
     target = Path(args.target).resolve()

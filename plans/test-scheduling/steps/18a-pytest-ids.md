@@ -48,3 +48,9 @@ The `unittest-verbose`, `junit` and `lines` parsers and their tests. The drivers
 ## Done when
 
 The gate passes. Record the revision, the commands, the results and each skipped check in "Resume notes".
+
+## Resume notes
+
+- Gate parts run on the worktree: `tests/test_suite_ids.py` (47 tests ok), `tests/test_levels.py` (60 ok), `tests/test_pilot_tools.py` (19 ok), `scripts/check_context.py` (all ok).
+- Skipped check: pytest is not installed on the host, so the fixtures in `tests/fixtures/suite_ids/pytest-*.txt` are written by hand from the pytest documentation, not taken from a real run. Remaining risk: a real pytest version may print a line shape that the reader does not know. Next verification: run `pytest -v` of a fleet target and `suite_ids.py collect pytest-verbose` on its log.
+- XPASS rule: a row is a pass; it is a fail only if the summary has no `xpassed` count (strict xfail).
