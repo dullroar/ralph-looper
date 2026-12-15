@@ -17,7 +17,7 @@ A book or content repository has no test suite. Its checks are a build, a link c
 - Take each command from the existing release checks of this repository (workflow, script or `AGENTS.md`). Do not invent a check.
 - Leave out `ids`: there are no test IDs. Leave out `[levels.regression]` and `[[escalate]]`.
 - The driver runs each command with `bash -c`, one at a time. The runner does not skip a `ci_only` command, so a command that runs only in hosted CI goes in `ci_only`.
-- Use `<scratch>` and `<runner>` in a record, not a personal path. Run `python3 scripts/build_indexes.py` after you add the plan record.
+- Use `<scratch>` and `<runner>` in a record, not a personal path. If the repository has `scripts/build_indexes.py`, run it after you add the plan record.
 
 ## Steps
 

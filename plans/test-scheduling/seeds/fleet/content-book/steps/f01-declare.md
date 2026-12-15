@@ -10,7 +10,7 @@ touches:
   - plans/test-levels/steps/f01-declare.md
 lane: none
 requirements: [R1]
-gate: test -s test-levels.toml && python3 tests/test_levels_parity.py && ! grep -q 'levels.regression' test-levels.toml && grep -q '^validator: ok$' plans/test-levels/records/declare.md && grep -q '^full-level: passed$' plans/test-levels/records/declare.md && grep -q '^verdict: fresh$' plans/test-levels/records/declare.md && grep -Eq '^base-commit: [0-9a-f]{40}$' plans/test-levels/records/declare.md && grep -Eq '^runner-commit: [0-9a-f]{40}$' plans/test-levels/records/declare.md && python3 scripts/build_indexes.py --check && python3 scripts/plan_preflight.py plans/test-levels && python3 scripts/check_context.py && git diff --check
+gate: test -s test-levels.toml && python3 tests/test_levels_parity.py && ! grep -q 'levels.regression' test-levels.toml && grep -q '^validator: ok$' plans/test-levels/records/declare.md && grep -q '^full-level: passed$' plans/test-levels/records/declare.md && grep -q '^verdict: fresh$' plans/test-levels/records/declare.md && grep -Eq '^base-commit: [0-9a-f]{40}$' plans/test-levels/records/declare.md && grep -Eq '^runner-commit: [0-9a-f]{40}$' plans/test-levels/records/declare.md && (test ! -f scripts/build_indexes.py || python3 scripts/build_indexes.py --check) && python3 scripts/plan_preflight.py plans/test-levels && (test ! -f scripts/check_context.py || python3 scripts/check_context.py) && git diff --check
 claimed_by: ""
 claimed_at: ""
 evidence: ""
@@ -20,7 +20,8 @@ evidence: ""
 
 ## Change
 
-- Run `python3 scripts/build_indexes.py` first. Commit.
+- This repository may lack `scripts/build_indexes.py`, `scripts/check_context.py` or `plans/AGENTS.md`. Run a script only if it exists; the gate does the same. Create no `plans/AGENTS.md`. A `python3 -I` call with a literal path outside this worktree is allowed. To list or read files there, use the Glob and Read tools, not `ls` or `cat`.
+- If `scripts/build_indexes.py` exists, run it first. Commit.
 - Find the runner (see `plan.md`).
 - Find the release checks of this repository: the commands of its workflow, its scripts and the section of `AGENTS.md` about local checks.
 - `test-levels.toml` (new, at the root): `schema_version = 1` and `[levels.full]` with those commands. `timeout_minutes`: three times the longest run, at least 10. `ci_workflow` names the workflow file, if there is one. Put each command that runs only in hosted CI in `ci_only`. No `ids`. No other level.

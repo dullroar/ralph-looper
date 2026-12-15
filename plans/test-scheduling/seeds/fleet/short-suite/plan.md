@@ -14,7 +14,7 @@ The suite is short, so the gates stay as they are. The repository gets `test-lev
 
 - The runner is in `RALPH_RUNNER`, or `$REPOS_ROOT/ralph-looper`. Check that `lib/levels.py`, `lib/checkpoint.py`, `lib/evidence.py`, `lib/suite_ids.py` and `plans/test-scheduling/pilot/audit.py` exist there. If one is missing, set the step `blocked`.
 - Read `RALPH_RUNNER`, `REPOS_ROOT` and `RALPH_WORK` with `env`. Write the literal path in each later command. The agent allowlist can refuse a command that expands a variable, and `ls`, `mkdir` or `cd` outside this worktree. `python3 <literal path>/plans/test-scheduling/pilot/audit.py ...` is allowed. A refused command is not a refused Bash.
-- The audit tool reads the committed state. Run `python3 scripts/build_indexes.py` and commit before the audit.
+- The audit tool reads the committed state. If the repository has `scripts/build_indexes.py`, run it and commit before the audit.
 - The driver runs each command of a level with `bash -c`, one command at a time. Write each command so that it stands alone.
 - The runner does not skip a `ci_only` command. A command that runs only in hosted CI goes in `ci_only` and not in `commands`.
 - Use `<scratch>` and `<runner>` in a record, not a personal path. Write a record with the Write tool if `cp` is refused.

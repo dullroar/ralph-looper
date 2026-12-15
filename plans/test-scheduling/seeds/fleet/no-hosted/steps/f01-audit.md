@@ -8,7 +8,7 @@ touches:
   - plans/test-levels/steps/f01-audit.md
 lane: none
 requirements: [R1]
-gate: test -s plans/test-levels/records/audit.md && grep -Eq '^base-commit: [0-9a-f]{40}$' plans/test-levels/records/audit.md && grep -Eq '^run-3-seconds: [0-9.]+$' plans/test-levels/records/audit.md && grep -q '^ids-equal: yes$' plans/test-levels/records/audit.md && grep -q '^## Gap$' plans/test-levels/records/audit.md && grep -Eq '^gap-tests: [0-9]+$' plans/test-levels/records/audit.md && python3 scripts/build_indexes.py --check && python3 scripts/plan_preflight.py plans/test-levels && python3 scripts/check_context.py && git diff --check
+gate: test -s plans/test-levels/records/audit.md && grep -Eq '^base-commit: [0-9a-f]{40}$' plans/test-levels/records/audit.md && grep -Eq '^run-3-seconds: [0-9.]+$' plans/test-levels/records/audit.md && grep -q '^ids-equal: yes$' plans/test-levels/records/audit.md && grep -q '^## Gap$' plans/test-levels/records/audit.md && grep -Eq '^gap-tests: [0-9]+$' plans/test-levels/records/audit.md && (test ! -f scripts/build_indexes.py || python3 scripts/build_indexes.py --check) && python3 scripts/plan_preflight.py plans/test-levels && (test ! -f scripts/check_context.py || python3 scripts/check_context.py) && git diff --check
 claimed_by: ""
 claimed_at: ""
 evidence: ""
@@ -18,7 +18,8 @@ evidence: ""
 
 ## Change
 
-- Run `python3 scripts/build_indexes.py` first. Commit.
+- This repository may lack `scripts/build_indexes.py`, `scripts/check_context.py` or `plans/AGENTS.md`. Run a script only if it exists; the gate does the same. Create no `plans/AGENTS.md`. A `python3 -I` call with a literal path outside this worktree is allowed. To list or read files there, use the Glob and Read tools, not `ls` or `cat`.
+- If `scripts/build_indexes.py` exists, run it first. Commit.
 - Find the runner (see `plan.md`). Check that `plans/test-scheduling/pilot/audit.py` exists there.
 - Find the test command that the repository documents. Run the audit with it. It makes three runs:
   `python3 -I <runner>/plans/test-scheduling/pilot/audit.py --target . --suite-cmd "<the test command>" --out <scratch>/audit.md --scratch <new empty directory>`

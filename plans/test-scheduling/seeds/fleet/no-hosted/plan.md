@@ -14,7 +14,7 @@ Hosted CI is not the source of truth for this repository, so the declaration can
 
 - The runner is in `RALPH_RUNNER`, or `$REPOS_ROOT/ralph-looper`. Check that `lib/levels.py`, `lib/checkpoint.py`, `lib/evidence.py`, `lib/suite_ids.py` and `plans/test-scheduling/pilot/audit.py` exist there. If one is missing, set the step `blocked`.
 - Read `RALPH_RUNNER`, `REPOS_ROOT` and `RALPH_WORK` with `env`. Write the literal path in each later command. The agent allowlist can refuse a command that expands a variable, and `ls`, `mkdir` or `cd` outside this worktree. A refused command is not a refused Bash.
-- The audit tool reads the committed state. Run `python3 scripts/build_indexes.py` and commit before the audit.
+- The audit tool reads the committed state. If the repository has `scripts/build_indexes.py`, run it and commit before the audit.
 - If the repository has a workflow that runs some tests, `ci_workflow` names it and the parity test compares it. If it has none, leave out `ci_workflow` and `ci_only`. The parity test then checks only the keys and the paths.
 - The driver runs each command of a level with `bash -c`, one command at a time. The runner does not skip a `ci_only` command, so a command that runs only in hosted CI goes in `ci_only`.
 - Use `<scratch>` and `<runner>` in a record, not a personal path.

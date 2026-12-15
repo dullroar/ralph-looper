@@ -14,7 +14,7 @@ A step gate proves the change of its step. A broader check runs at the right tim
 
 - The runner is in `RALPH_RUNNER`, or `$REPOS_ROOT/ralph-looper`. Check that `lib/levels.py`, `lib/checkpoint.py`, `lib/evidence.py`, `lib/suite_ids.py` and `plans/test-scheduling/pilot/audit.py` exist there. If one is missing, set the step `blocked`. Do not use another tool in its place.
 - Read `RALPH_RUNNER`, `REPOS_ROOT` and `RALPH_WORK` with `env`. Write the literal path in each later command. The agent allowlist can refuse a command that expands a variable, and `ls`, `mkdir` or `cd` outside this worktree. `python3 <literal path>/plans/test-scheduling/pilot/audit.py ...` is allowed. A refused command is not a refused Bash: use the allowed form before you report `blocked`.
-- The audit tool reads the committed state. Run `python3 scripts/build_indexes.py` and commit before the audit, or the container checks can fail on a stale index.
+- The audit tool reads the committed state. If the repository has `scripts/build_indexes.py`, run it and commit before the audit, or the container checks can fail on a stale index.
 - The driver runs each command of a level with `bash -c`, one command at a time. Write each command so that it stands alone.
 - The runner does not skip a `ci_only` command. A command that runs only in hosted CI goes in `ci_only` and not in `commands`.
 - A tool never changes `test-levels.toml` of this repository. Record a time or a command from a run. Do not invent one.
@@ -30,7 +30,7 @@ A step gate proves the change of its step. A broader check runs at the right tim
 
 ## Parallelism
 
-None. Each gate runs `scripts/check_context.py`. Use `jobs: 1`.
+None. Each gate runs `scripts/check_context.py` where the repository has it. Use `jobs: 1`.
 
 Run `python3 scripts/plan_preflight.py plans/test-levels` before the first run. It must pass.
 
