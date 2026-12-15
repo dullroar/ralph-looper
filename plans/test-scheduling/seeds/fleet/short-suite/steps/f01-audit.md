@@ -27,6 +27,7 @@ evidence: ""
 - Copy the record to `plans/test-levels/records/audit.md`. Add a section `## Notes`: each test that hosted CI does not run, each command that you could not run on the host, and the median time. Write `none` if there is nothing.
 - If the three ID lists differ (`ids-equal: no`, exit 1), do not run again to get a pass. Set this step `blocked` and write the `id-differs` lines in "Resume notes".
 - If the tool reports `report-split: yes` (exit 2), run it once more with the buffered form of the same command, which prints the runner report after the suite: `python3 -c "import io,sys,unittest; s=io.StringIO(); r=unittest.TextTestRunner(stream=s,verbosity=2).run(unittest.defaultTestLoader.discover('<start dir>', pattern='<pattern>')); sys.stdout.write(s.getvalue()); sys.exit(not r.wasSuccessful())"`, with the environment prefix of the documented command. Keep the record of that run and name both commands in the notes. Do not drop a stream with `2>/dev/null`.
+- pytest. If the suite runs pytest, pass `--ids pytest-verbose` to the audit tool. pytest prints test IDs only with `-v`. On the host, add `-v` to the documented command for the audit and name both commands in the notes. In a Docker script without `-v`, the audit reports `report-split: yes`; keep that record (the gate accepts it), and `f02-declare` adds `-v`.
 
 ## Do not change
 

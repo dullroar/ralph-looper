@@ -27,6 +27,7 @@ evidence: ""
 - Copy the record to `plans/test-levels/records/audit.md`. Add a section `## Notes`: each test that hosted CI does not run, each command that you could not run on the host, and whether a host-side command without Docker exists, with its time. Write `none` where there is nothing.
 - If the tool reports `report-split: yes` (exit 2), keep the record. `f02-declare` fixes the report and runs the audit again. The gate accepts this record.
 - If the three ID lists differ (`ids-equal: no`, exit 1), do not run again to get a pass. Set this step `blocked` and write the `id-differs` lines in "Resume notes".
+- pytest. If the suite runs pytest, pass `--ids pytest-verbose` to the audit tool. pytest prints test IDs only with `-v`. On the host, add `-v` to the documented command for the audit and name both commands in the notes. In a Docker script without `-v`, the audit reports `report-split: yes`; keep that record (the gate accepts it), and `f02-declare` adds `-v`.
 
 ## Do not change
 
