@@ -109,7 +109,7 @@ FILES["tests/test_levels_parity.py"] = (
     "        for command in full['ci_only']:\n            self.assertIn(command, workflow)\n"
     "        self.assertTrue(full['commands'])\n")
 FULL = "python3 -m unittest discover -v -s tests 2>&1"
-SLOW_FULL = "sleep 1 && " + FULL   # a suite that takes time, so the saved runs show in the wall time
+SLOW_FULL = "sleep 3 && " + FULL   # a suite that takes time, so the saved runs outweigh the schedule overhead on a slow CI host
 REGRESSION = "python3 -m unittest discover -s tests"
 COMMON = ["--fixture-file", "tests/fixtures/data.txt", "--files", "docs/a.txt", "docs/b.txt", "src/core.py"]
 
