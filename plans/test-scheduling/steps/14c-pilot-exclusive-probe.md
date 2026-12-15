@@ -1,6 +1,6 @@
 ---
 id: 14c-pilot-exclusive-probe
-status: pending
+status: done
 depends_on: [14b-pilot-tools-repair]
 touches:
   - plans/test-scheduling/pilot/common.py
@@ -8,9 +8,9 @@ touches:
   - tests/test_pilot_tools.py
 lane: none
 gate: python3 tests/test_pilot_tools.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T05:42:32Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Measure exclusive checks from the evidence records, not from extra commands
@@ -41,4 +41,9 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+Done. Base revision `fefc396`.
+
+- `probe.py`: the exclusive probe no longer changes `test-levels.toml`. It runs `--check full` alone, then twice at the same time, and reads each check from its `manual`/`full` evidence record. `interval()` takes the end from `ts` and the start as end minus `sum(commands[].ms)`. `lib/evidence.py` `write_record` sets `ts` (UTC, whole seconds, cut down) after the commands, the test IDs and `drop_tree` (`lib/checkpoint.py`). So the precision is one second. `overlaps()` ignores an overlap of one second or less. The record has a new line `exclusive-interval-source`. Removed: the mark script, `PILOT_MARK`, `PILOT_LOG`, `--hold` and the `exclusive-hold-seconds` line. `common.set_level_commands` stays (tested, no longer used by the tools).
+- `tests/test_pilot_tools.py`: removed `--hold` from the calls. Replaced the "lock wait above 500 ms" check (it needed the hold) with exit and source checks. Added `test_overlaps_are_counted_from_the_intervals_of_the_records` (crafted records, one real overlap).
+- Commands and results: `python3 tests/test_pilot_tools.py` (18 tests, OK); `python3 scripts/check_context.py` (all ok).
+- Skipped: no run on the real pilot child (`vips_mcp`). Risk: a clash shorter than one second can stay hidden. Next verification: run `probe.py` on the pilot child.

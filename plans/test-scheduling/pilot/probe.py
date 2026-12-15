@@ -8,33 +8,28 @@ In scratch clones of the target, with script steps and a fake agent:
   2. Cross-step fault: a step changes `--cross-file` with `--cross-break` and passes its own gate, but breaks a test that
      the regression level runs. The next regression checkpoint must fail and name the merge of this step (exit 13).
   3. Two drivers run `--check full` at the same time on an exclusive full level. The record shows each lock wait, the
-     duration of one check alone and under load, and the number of overlaps (must be 0).
+     duration of one check alone and under load, and the number of overlaps (must be 0), from the evidence records.
 
   probe.py --target REPO --out RECORD --fixture-file F --fixture-break CMD --cross-file F --cross-break CMD
-           --regression-cmd CMD [--full-cmd CMD] [--files F ...] [--ids unittest-verbose] [--hold SECONDS]
+           --regression-cmd CMD [--full-cmd CMD] [--files F ...] [--ids unittest-verbose]
            [--scratch DIR] [--keep]
 
 The commands of the faults must be reversible changes of tracked files. The clones are discarded. The tool reads the target and
-writes only in the scratch directory and RECORD. The fault probes use test-levels.toml of the target as it is. Only the
-exclusive probe changes the declaration in its clones: the commands of the full level get marks around them (the level
-must be exclusive already). The fixture file must match an `escalate` rule of the declaration. Exit codes: 0 all probes passed, 1 a probe failed (the record says where
+writes only in the scratch directory and RECORD. No probe changes test-levels.toml of the target (the level full must be
+exclusive already). The exclusive probe reads each check from the evidence record of the driver. The fixture file must match an `escalate` rule of the declaration. Exit codes: 0 all probes passed, 1 a probe failed (the record says where
 each fault was caught), 2 bad input. Python standard library only."""
 from __future__ import annotations
 
 import argparse
+import calendar
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common  # noqa: E402
-
-MARK = """import sys, time
-with open(sys.argv[1], "a") as f:
-    f.write(f"{sys.argv[2]} {sys.argv[3]} {time.time():.3f}\\n")
-"""
-
 
 def fault_plan(args, scratch: Path, name: str, step_cmds, every: int):
     """A clone with the declaration of the target as it is, and a plan of script steps.
@@ -86,42 +81,47 @@ def probe_cross(args, scratch) -> dict:
             "where": "regression-checkpoint" if caught else "not caught"}
 
 
-def overlaps(rows: list[tuple[str, float, float]]) -> int:
-    spans = sorted((a, b) for _, a, b in rows)
-    return sum(1 for (a1, b1), (a2, b2) in zip(spans, spans[1:]) if a2 < b1 - 0.001)
+PRECISION = 1.0   # seconds: the record time has a precision of one second
 
 
-def exclusive_commands(name: str, full, hold: float):
-    """The marks go to a script and a log that the environment names (PILOT_MARK, PILOT_LOG): no scratch path in a tracked file."""
-    mark = 'python3 "$PILOT_MARK" "$PILOT_LOG"'
-    return [f"{mark} {name} start", *full, f"sleep {hold}", f"{mark} {name} end"]
+def interval(rec: dict) -> tuple[float, float]:
+    """The span of one check, from its evidence record. The driver takes `ts` (UTC, whole seconds, cut down) in
+    `evidence.write_record`, after the commands and the test IDs ended and the worktree was dropped (`lib/checkpoint.py`).
+    So the end is `ts`, and the start is the end minus the sum of `commands[].ms`. The true end lies in [ts, ts + 1).
+    The sum leaves out the time between commands, so the start is late and a short clash can stay hidden."""
+    end = float(calendar.timegm(time.strptime(rec["ts"], "%Y-%m-%dT%H:%M:%SZ")))
+    return end - sum(c["ms"] for c in rec["commands"]) / 1000, end
 
 
-def probe_exclusive(args, scratch, full) -> dict:
-    """The one place where the declaration changes in a clone: the commands of the full level get marks around them.
-    Every other key stays as the target declares it. The level must be exclusive already."""
+def overlaps(spans: list[tuple[float, float]]) -> int:
+    """Pairs of neighbours that overlap by more than the precision of the record time."""
+    spans = sorted(spans)
+    return sum(1 for (a1, b1), (a2, b2) in zip(spans, spans[1:]) if a2 < b1 - PRECISION)
+
+
+def last_check(work: Path, name: str) -> dict | None:
+    recs = [r for r in common.evidence_rows(work, name) if r.get("kind") == "manual" and r.get("level") == "full"]
+    return recs[-1] if recs else None
+
+
+def probe_exclusive(args, scratch) -> dict:
+    """`--check full` on clones with the declaration of the target as it is (the level must be exclusive): one check alone,
+    then two drivers at the same time. The tool reads each check from its evidence record."""
     root = scratch / "excl"
     work = root / "work"
     work.mkdir(parents=True)
-    log = root / "marks.log"
-    mark = root / "mark.py"
-    mark.write_text(MARK)
     runner = Path(args.runner)
-    names = ["solo", "alpha", "beta"]
     repos = {}
-    for name in names:
+    for name in ("solo", "alpha", "beta"):
         base = root / name
         base.mkdir()
         repo = common.clone(Path(args.target), base / name)
         if not common.load_declaration(repo)["levels"]["full"].get("exclusive"):
             raise common.ToolError("the exclusive probe needs `exclusive = true` in [levels.full] of test-levels.toml "
                                    "of the target. The tool does not change that key")
-        decl = repo / "test-levels.toml"
-        decl.write_text(common.set_level_commands(decl.read_text(encoding="utf-8"), "full",
-                                                  exclusive_commands(name, full, args.hold)), encoding="utf-8")
         common.write_plan(repo, [("01-edit", args.fixture_file, "true")], lambda n, f: "true", 0)
         repos[name] = repo
-    env = common.driver_env(work, root / "counter", PILOT_MARK=str(mark), PILOT_LOG=str(log))
+    env = common.driver_env(work, root / "counter")
     solo, solo_seconds = common.run_timed(common.driver_command(runner, repos["solo"], check="full"), env)
     outs, seconds = {}, {}
 
@@ -133,19 +133,15 @@ def probe_exclusive(args, scratch, full) -> dict:
         t.start()
     for t in threads:
         t.join()
-    marks = {}
-    for line in (log.read_text().splitlines() if log.exists() else []):
-        name, kind, stamp = line.split()
-        marks.setdefault(name, {})[kind] = float(stamp)
-    spans = [(n, m["start"], m["end"]) for n, m in marks.items() if n in ("alpha", "beta") and "end" in m]
-    waits = {}
-    for n in ("alpha", "beta"):
-        recs = [r for r in common.evidence_rows(work, n) if r.get("kind") == "manual"]
-        waits[n] = recs[-1].get("conditions", {}).get("lock_wait_ms", "none") if recs else "no record"
-    ok = (solo.returncode == 0 and all(outs[n].returncode == 0 for n in outs) and len(spans) == 2 and overlaps(spans) == 0)
-    return {"ok": ok, "overlaps": overlaps(spans) if len(spans) == 2 else "unknown (a check did not finish)", "waits": waits,
+    recs = {n: last_check(work, n) for n in ("alpha", "beta")}
+    waits = {n: (r.get("conditions", {}).get("lock_wait_ms", "none") if r else "no record") for n, r in recs.items()}
+    spans = [interval(r) for r in recs.values() if r]
+    exits = [solo.returncode, outs["alpha"].returncode, outs["beta"].returncode]
+    found = overlaps(spans) if len(spans) == 2 else None
+    return {"ok": all(e == 0 for e in exits) and found == 0,
+            "overlaps": found if found is not None else "unknown (a check left no record)", "waits": waits,
             "alone": round(solo_seconds, 2), "load": {n: round(seconds.get(n, 0), 2) for n in ("alpha", "beta")},
-            "exits": [solo.returncode, outs["alpha"].returncode, outs["beta"].returncode]}
+            "exits": exits}
 
 
 def main(argv=None) -> int:
@@ -155,7 +151,6 @@ def main(argv=None) -> int:
     p.add_argument("--fixture-break", required=True, help="a command that breaks the shared fixture")
     p.add_argument("--cross-file", required=True, help="the tracked file that the cross-step fault changes")
     p.add_argument("--cross-break", required=True, help="a command that breaks a test of the regression level")
-    p.add_argument("--hold", type=float, default=1.0, help="seconds that each exclusive check holds, so that a clash shows")
     args = p.parse_args(argv)
     target, out = Path(args.target).resolve(), Path(args.out)
     try:
@@ -168,7 +163,7 @@ def main(argv=None) -> int:
             base = common.git(target, "rev-parse", "HEAD")
             fix = probe_fixture(args, scratch)
             cross = probe_cross(args, scratch)
-            exc = probe_exclusive(args, scratch, full)
+            exc = probe_exclusive(args, scratch)
             lines = ["# Probe record", "", f"base-commit: {base}", f"python-version: {common.python_version()}", "",
                      f"fixture-fault-caught-at: {fix['where']}", f"fixture-fault-exit: {fix['exit']}",
                      f"fixture-fault-merged: {'yes' if fix['merged'] else 'no'}", "",
@@ -178,7 +173,9 @@ def main(argv=None) -> int:
                      f"exclusive-lock-wait-ms: alpha {exc['waits']['alpha']}, beta {exc['waits']['beta']}",
                      f"exclusive-duration-alone-seconds: {exc['alone']}",
                      f"exclusive-duration-under-load-seconds: alpha {exc['load']['alpha']}, beta {exc['load']['beta']}",
-                     f"exclusive-exits: {exc['exits']}", f"exclusive-hold-seconds: {args.hold}"]
+                     f"exclusive-exits: {exc['exits']}",
+                     f"exclusive-interval-source: evidence records; end = record time (UTC, precision {PRECISION:g} second), "
+                     "start = end minus the sum of the command durations"]
             good = fix["caught"] and cross["caught"] and exc["ok"]
             lines.append(f"result: {'pass' if good else 'fail'}")
             common.write_record(out, lines)
