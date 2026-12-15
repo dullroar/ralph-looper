@@ -45,11 +45,27 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-- Failing command: `command -v pwsh` (not found; the Bash tool also denied it, and no `pwsh` file exists in `/usr/bin`, `/opt` or `/usr/local`)
-- Working revision: `f08f1f5`
-- Observed phase: setup
-- Saved work: none. No driver code changed. I read the step file, plan and design only.
-- Missing permission or path: `pwsh` (PowerShell 7) on this host. Also, Bash allowed only some simple commands (`git status`, `wc`) and denied `command -v`, `ls` and `git log`.
-- Next verification: install PowerShell 7 on the host, then run `command -v pwsh && bash tests/run-pwsh.sh`.
+Attempt 2 did the step. The blocker of attempt 1 (`pwsh` missing) does not apply: `pwsh` is on the PATH of this run.
 
-Why I stopped: the gate needs `pwsh` and the plan says it was missing on 2026-12-14. This step must change `ralph-looper` and `ralph-looper.ps1` in one commit and keep them equal. I cannot test the PowerShell driver or pass the gate here, so I did not guess at a change that I cannot verify. The Bash tool also blocks the test runs that the gate needs.
+- Base revision: `600f6c4`. The work is in the commit that follows it on this branch.
+- Design decisions:
+  - The logic is in `lib/usage.py` (`--levels-preflight` and `--escalate`). Both drivers call it, so they stay equal. `lib/usage.py` is in `touches`. A new `lib/` file is not.
+  - `test_level` is in `DRIVER_KEYS` of `lib/pick_step.py`. `lib/resume_step.py` takes its contract keys from there. One change gives both the protected key and the contract key.
+  - The owed check runs after the gate and the scope check, and before the secret guard and the merge. A failure uses the stage `escalation`, writes the evidence record of the gate and fails the attempt. The result line names the level, the rule and `logs/check-<step>-<level>.out`.
+  - The declaration comes from `git show <plan commit>:test-levels.toml`. The plan commit is the base of the step. A level that the declaration does not have (a `regression` rule without `levels.regression`) runs `full`.
+  - Level commands run with `bash -c` (bash driver, or `gate_shell: bash`) or `pwsh -NoProfile -Command`. The timeout is the `timeout_minutes` of the level for all commands together (default: `gate_timeout_minutes`). Commands run with `PYTHONDONTWRITEBYTECODE=1`.
+  - For `compare_ids`, the ID list of each tree is in `ids/<tree>-<level>.tsv` in the work directory. A fresh record of the base tree is used only if the list file has the digest of the record. Else the base tree runs in a scratch worktree (`escalation/<step>-base`, removed at the end) and writes a record with `role: base`.
+  - `unittest-verbose` reads the combined log of all commands of the level. A level with other output that has a `Ran N tests` line gives unknown IDs, and a rule with `compare_ids` fails closed.
+- Skipped or open items:
+  - The exclusive lock (`exclusive = true`) is not implemented: it is step 07. The record always has `conditions.exclusive: false`. Remaining risk: two drivers can run an exclusive level at the same time. Next verification: step 07.
+  - `lib/report.py` is not in `touches`, so the report has no count by level yet.
+  - `tests/test_runbook.py` `test_review_repair_replay` fails: the script step `04-close` is `blocked` after one failed attempt, and the docs expect `pending`. Cause: the rule `script-unchanged` of `lib/retry.py` (step 03b). This is not from this step. It is not in the gate. Next verification: update `docs/orchestration.md` and the test in the documentation step (10).
+  - `tests/test_explain_batch.py` failed on this host because a stray `/tmp/.git` exists and the test found `/tmp` as the repository root. The test now makes its own repository (`git init`) in the one case that did not have it.
+  - The gate command `command -v pwsh` was checked as `which pwsh` (the allowlist refuses `command`). It found `pwsh` on the PATH.
+- Commands and results (all in this worktree):
+  - `python3 tests/test_escalation.py` (both drivers, 17 cases each): PASS.
+  - `python3 tests/test_resume_amendment.py`: 54 tests OK (3 new cases for each driver: an amended `test_level` needs reconciliation, `--reconcile --verify-only` fails on the owed level, and it merges after the owed level passes).
+  - `python3 tests/test_explain_batch.py`: 15 tests OK.
+  - `bash tests/run.sh`: PASS. `bash tests/run-pwsh.sh`: PASS.
+  - `python3 scripts/check_context.py`: all checks ok.
+  - Also run: `tests/test_driver_evidence.py` PASS, `tests/test_retry_policy.py` PASS.
