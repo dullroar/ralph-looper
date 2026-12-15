@@ -1,6 +1,6 @@
 ---
 id: 20-verify
-status: pending
+status: done
 depends_on: [19-coverage]
 touches:
   - plans/test-scheduling/records/verification.md
@@ -8,9 +8,9 @@ touches:
   - memory/AGENTS.md
 lane: none
 gate: python3 scripts/run_runner_tests.py long-run && python3 scripts/run_runner_tests.py resume && python3 scripts/run_runner_tests.py default && bash tests/run.sh && command -v pwsh && bash tests/run-pwsh.sh && RUNBOOK_DRIVER=pwsh python3 tests/test_runbook.py Runbook.test_review_repair_replay && python3 scripts/plan_preflight.py --all && test -s plans/test-scheduling/records/verification.md && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T18:48:15Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Fill the acceptance table and run the full check
