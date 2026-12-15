@@ -361,7 +361,7 @@ class PilotTools(unittest.TestCase):
         run = tool("probe.py", "--target", str(self.target), "--out", str(out), *COMMON, "--full-cmd", FULL,
                    "--regression-cmd", REGRESSION, "--ids", "unittest-verbose",
                    "--fixture-break", "echo broken > tests/fixtures/data.txt",
-                   "--cross-file", "src/core.py", "--cross-break", "echo 'VALUE = 2' > src/core.py", "--hold", "1")
+                   "--cross-file", "src/core.py", "--cross-break", "echo 'VALUE = 2' > src/core.py")
         text = out.read_text() if out.exists() else ""
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr + text)
         self.assertEqual(field(text, "fixture-fault-caught-at"), "escalation-before-merge")
@@ -372,18 +372,35 @@ class PilotTools(unittest.TestCase):
         self.assertEqual(field(text, "cross-fault-named-merge"), "02-edit")
         self.assertEqual(field(text, "exclusive-overlaps"), "0")
         self.assertRegex(field(text, "exclusive-lock-wait-ms"), r"alpha \d+, beta \d+")
-        waits = [int(x) for x in re.findall(r"\d+", field(text, "exclusive-lock-wait-ms"))]
-        self.assertGreater(max(waits), 500, "one driver must have waited for the other")
+        self.assertRegex(field(text, "exclusive-exits"), r"^\[0, 0, 0\]$")
+        self.assertIn("evidence records", field(text, "exclusive-interval-source"))
         self.assertRegex(field(text, "exclusive-duration-alone-seconds"), r"^\d")
         self.assertIn("under-load", text)
         self.assertEqual(field(text, "result"), "pass")
         self.assertTargetUnchanged()
 
+    def test_overlaps_are_counted_from_the_intervals_of_the_records(self) -> None:
+        sys.path.insert(0, str(PILOT))
+        import probe
+
+        def rec(ts, *ms):
+            return {"ts": ts, "commands": [{"ms": m} for m in ms]}
+        a = probe.interval(rec("2026-01-01T00:00:10Z", 4000, 1000))
+        self.assertEqual(a[1] - a[0], 5.0)
+        # the second check starts at 00:00:07, before the first ended at 00:00:10: one overlap
+        b = probe.interval(rec("2026-01-01T00:00:15Z", 8000))
+        self.assertEqual(probe.overlaps([a, b]), 1)
+        # one after the other, with the precision of the record time: no overlap
+        c = probe.interval(rec("2026-01-01T00:00:15Z", 5000))
+        self.assertEqual(probe.overlaps([a, c]), 0)
+        self.assertEqual(probe.overlaps([c, a]), 0)
+        self.assertEqual(probe.overlaps([a]), 0)
+
     def test_probe_fails_when_a_fault_is_not_a_fault(self) -> None:
         out = self.record("probe-weak")
         run = tool("probe.py", "--target", str(self.target), "--out", str(out), *COMMON, "--full-cmd", FULL,
                    "--regression-cmd", REGRESSION, "--fixture-break", "true",
-                   "--cross-file", "src/core.py", "--cross-break", "true", "--hold", "0")
+                   "--cross-file", "src/core.py", "--cross-break", "true")
         text = out.read_text() if out.exists() else ""
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr + text)
         self.assertEqual(field(text, "fixture-fault-caught-at"), "not caught")
