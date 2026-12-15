@@ -5,8 +5,11 @@ depends_on: [10-guides]
 touches:
   - plans/test-scheduling/records/replay.md
   - tests/test_schedule_replay.py
+  - scripts/run_runner_tests.py
+  - tests/test_long_run.py
+  - docs/orchestration.md
 lane: none
-gate: python3 tests/test_schedule_replay.py && RUNBOOK_DRIVER=pwsh python3 tests/test_schedule_replay.py && python3 scripts/run_runner_tests.py default && test -s plans/test-scheduling/records/replay.md && python3 scripts/check_context.py
+gate: python3 tests/test_schedule_replay.py && RUNBOOK_DRIVER=pwsh python3 tests/test_schedule_replay.py && python3 scripts/run_runner_tests.py default && python3 scripts/run_runner_tests.py long-run && test -s plans/test-scheduling/records/replay.md && python3 scripts/check_context.py
 claimed_by: ""
 claimed_at: ""
 evidence: ""
@@ -32,6 +35,15 @@ Write `records/replay.md`: for each criterion and each shell, the expected value
 ## Do not change
 
 The acceptance criteria. If a criterion cannot pass as written, record the evidence and stop. The orchestrator asks the owner.
+
+
+Orchestrator decisions (2026-12-14, after attempt 2; the record of attempt 1 found these):
+
+- `tests/test_checkpoint.py`, `tests/test_driver_evidence.py` and `tests/test_escalation.py` are scripts with `main()`. Add them to `MANUAL` in `scripts/run_runner_tests.py`, as `test_report.py` is. Do not rewrite them. Then run the `default` group to the end and fix what else it finds, in the files of `touches`. If a fix needs a file outside `touches`, stop and say which.
+- `tests/test_long_run.py`, `withheld_repair`: the step is now launched 2 times, not 3. This is the stop rule of step 03b ("no change in the second attempt"). Change only that count, with a comment that names the rule. Keep every other assertion of the test.
+- `docs/orchestration.md`: if its example `04-close` describes 3 launches, make it say what the stop rule does now. Change nothing else there.
+- Criterion 10: the old runner gives 25 launches, not 23 (case 9 is 4). Criterion 3: 9 changes, 9 of 9. The orchestrator corrected `plan.md`. Record the measured values. They are not open differences now.
+- The gate now also runs the `long-run` group.
 
 ## Done when
 
