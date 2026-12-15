@@ -50,10 +50,12 @@ Run on `145de34` with the gate of the step, one command at a time. The old drive
 | --- | --- |
 | `python3 scripts/run_runner_tests.py long-run` | exit 0 (15, 13 and 6 tests) |
 | `python3 scripts/run_runner_tests.py resume` | exit 0 (17, 54, 14 and 21 tests) |
-| `python3 scripts/run_runner_tests.py default` | PENDING |
-| `bash tests/run.sh` | PENDING |
+| `python3 scripts/run_runner_tests.py default` | exit 0 (one skipped test in `test_schedule_replay.py`: the opt-in suite part, set by `REPLAY_SUITES`) |
+| `bash tests/run.sh` | PASS |
 | `which pwsh` | `pwsh` found, 7.7.1 |
-| `bash tests/run-pwsh.sh` | PENDING |
-| `RUNBOOK_DRIVER=pwsh python3 tests/test_runbook.py Runbook.test_review_repair_replay` | PENDING |
-| `python3 scripts/plan_preflight.py --all` | PENDING |
-| `python3 scripts/check_context.py` | PENDING |
+| `bash tests/run-pwsh.sh` | PASS (PowerShell) |
+| `RUNBOOK_DRIVER=pwsh python3 tests/test_runbook.py Runbook.test_review_repair_replay` | 1 test, OK |
+| `python3 scripts/plan_preflight.py --all` | 0 errors, 0 notes |
+| `python3 scripts/check_context.py` | all checks ok |
+
+Each command passed. The skipped test is not a skipped check of the gate: the replay with suites is recorded in `records/replay.md`.
