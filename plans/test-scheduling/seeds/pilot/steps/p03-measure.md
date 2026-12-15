@@ -6,6 +6,7 @@ touches:
   - plans/test-levels/records/measure.md
   - plans/test-levels/steps/p03-measure.md
 lane: none
+requirements: [R3]
 gate: test -s plans/test-levels/records/measure.md && grep -Eq '^\| full \| 3 \| 0 \| 6/6 \|' plans/test-levels/records/measure.md && grep -Eq '^\| new \| 3 \| 0 \| 6/6 \|' plans/test-levels/records/measure.md && grep -q '^median-full: ' plans/test-levels/records/measure.md && grep -q '^median-new: ' plans/test-levels/records/measure.md && grep -q '^full-run-reduction-percent: ' plans/test-levels/records/measure.md && grep -Eq '^criterion-7: (met|not met: .+)$' plans/test-levels/records/measure.md && grep -q '^acceptance-ids-equal: ' plans/test-levels/records/measure.md && python3 scripts/build_indexes.py --check && python3 scripts/plan_preflight.py plans/test-levels && python3 scripts/check_context.py && git diff --check
 claimed_by: ""
 claimed_at: ""

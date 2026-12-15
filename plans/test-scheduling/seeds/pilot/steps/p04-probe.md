@@ -6,6 +6,7 @@ touches:
   - plans/test-levels/records/probe.md
   - plans/test-levels/steps/p04-probe.md
 lane: none
+requirements: [R4]
 gate: test -s plans/test-levels/records/probe.md && grep -q '^fixture-fault-caught-at: escalation-before-merge$' plans/test-levels/records/probe.md && grep -q '^cross-fault-caught-at: regression-checkpoint$' plans/test-levels/records/probe.md && grep -q '^exclusive-overlaps: 0$' plans/test-levels/records/probe.md && grep -q '^exclusive-lock-wait-ms: ' plans/test-levels/records/probe.md && grep -q '^exclusive-duration-alone-seconds: ' plans/test-levels/records/probe.md && grep -q '^result: pass$' plans/test-levels/records/probe.md && python3 scripts/build_indexes.py --check && python3 scripts/plan_preflight.py plans/test-levels && python3 scripts/check_context.py && git diff --check
 claimed_by: ""
 claimed_at: ""
