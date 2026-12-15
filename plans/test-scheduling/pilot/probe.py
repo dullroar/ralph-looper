@@ -15,7 +15,9 @@ In scratch clones of the target, with script steps and a fake agent:
            [--scratch DIR] [--keep]
 
 The commands of the faults must be reversible changes of tracked files. The clones are discarded. The tool reads the target and
-writes only in the scratch directory and RECORD. Exit codes: 0 all probes passed, 1 a probe failed (the record says where
+writes only in the scratch directory and RECORD. The fault probes use test-levels.toml of the target as it is. Only the
+exclusive probe changes the declaration in its clones: the commands of the full level get marks around them (the level
+must be exclusive already). The fixture file must match an `escalate` rule of the declaration. Exit codes: 0 all probes passed, 1 a probe failed (the record says where
 each fault was caught), 2 bad input. Python standard library only."""
 from __future__ import annotations
 
@@ -34,14 +36,12 @@ with open(sys.argv[1], "a") as f:
 """
 
 
-def fault_plan(args, scratch: Path, name: str, full, regression, ids, step_cmds, every: int):
-    """A clone with the declared levels and a plan of script steps. STEP_CMDS: [(run command, touched files)]."""
+def fault_plan(args, scratch: Path, name: str, step_cmds, every: int):
+    """A clone with the declaration of the target as it is, and a plan of script steps.
+    STEP_CMDS: [(run command, touched files)]."""
     base = scratch / name
     base.mkdir(parents=True)
     repo = common.clone(Path(args.target), base / "target")
-    count = common.count_script(scratch)
-    (repo / "test-levels.toml").write_text(
-        common.declaration_text(count, full, regression, args.fixture_file, ids, False, 30))
     steps = []
     for i, (run, files) in enumerate(step_cmds, 1):
         n = f"{i:02d}"
@@ -59,10 +59,10 @@ def fault_plan(args, scratch: Path, name: str, full, regression, ids, step_cmds,
     return repo, base / "work", base / "counter", [s for s, _, _ in steps]
 
 
-def probe_fixture(args, scratch, full, regression, ids) -> dict:
+def probe_fixture(args, scratch) -> dict:
     other = (args.files or [args.fixture_file])[0]
-    repo, work, counter, ids_ = fault_plan(args, scratch, "fault-fixture", full, regression, ids,
-                                           [(f"echo ok > /dev/null", [other]), (args.fixture_break, [args.fixture_file]),
+    repo, work, counter, ids_ = fault_plan(args, scratch, "fault-fixture",
+                                           [("echo ok > /dev/null", [other]), (args.fixture_break, [args.fixture_file]),
                                             ("echo ok > /dev/null", [other])], every=0)
     run, _ = common.run_timed(common.driver_command(Path(args.runner), repo), common.driver_env(work, counter))
     driver_out = work / "target" / common.PLAN / "driver.out"
@@ -73,8 +73,8 @@ def probe_fixture(args, scratch, full, regression, ids) -> dict:
             "where": "escalation-before-merge" if caught else "not caught"}
 
 
-def probe_cross(args, scratch, full, regression, ids) -> dict:
-    repo, work, counter, ids_ = fault_plan(args, scratch, "fault-cross", full, regression, ids,
+def probe_cross(args, scratch) -> dict:
+    repo, work, counter, ids_ = fault_plan(args, scratch, "fault-cross",
                                            [("echo ok > /dev/null", [args.cross_file]), (args.cross_break, [args.cross_file]),
                                             ("echo ok > /dev/null", [args.cross_file])], every=2)
     run, _ = common.run_timed(common.driver_command(Path(args.runner), repo), common.driver_env(work, counter))
@@ -91,17 +91,21 @@ def overlaps(rows: list[tuple[str, float, float]]) -> int:
     return sum(1 for (a1, b1), (a2, b2) in zip(spans, spans[1:]) if a2 < b1 - 0.001)
 
 
-def exclusive_commands(scratch: Path, name: str, log: Path, full, hold: float):
-    mark = scratch / "mark.py"
-    mark.write_text(MARK)
-    return [f"python3 {mark} {log} {name} start", *full, f"sleep {hold}", f"python3 {mark} {log} {name} end"]
+def exclusive_commands(name: str, full, hold: float):
+    """The marks go to a script and a log that the environment names (PILOT_MARK, PILOT_LOG): no scratch path in a tracked file."""
+    mark = 'python3 "$PILOT_MARK" "$PILOT_LOG"'
+    return [f"{mark} {name} start", *full, f"sleep {hold}", f"{mark} {name} end"]
 
 
 def probe_exclusive(args, scratch, full) -> dict:
+    """The one place where the declaration changes in a clone: the commands of the full level get marks around them.
+    Every other key stays as the target declares it. The level must be exclusive already."""
     root = scratch / "excl"
     work = root / "work"
     work.mkdir(parents=True)
     log = root / "marks.log"
+    mark = root / "mark.py"
+    mark.write_text(MARK)
     runner = Path(args.runner)
     names = ["solo", "alpha", "beta"]
     repos = {}
@@ -109,12 +113,15 @@ def probe_exclusive(args, scratch, full) -> dict:
         base = root / name
         base.mkdir()
         repo = common.clone(Path(args.target), base / name)
-        cmds = exclusive_commands(scratch, name, log, full, args.hold)
-        text = common.declaration_text(common.count_script(scratch), cmds, None, args.fixture_file, None, True, 30)
-        (repo / "test-levels.toml").write_text(text)
+        if not common.load_declaration(repo)["levels"]["full"].get("exclusive"):
+            raise common.ToolError("the exclusive probe needs `exclusive = true` in [levels.full] of test-levels.toml "
+                                   "of the target. The tool does not change that key")
+        decl = repo / "test-levels.toml"
+        decl.write_text(common.set_level_commands(decl.read_text(encoding="utf-8"), "full",
+                                                  exclusive_commands(name, full, args.hold)), encoding="utf-8")
         common.write_plan(repo, [("01-edit", args.fixture_file, "true")], lambda n, f: "true", 0)
         repos[name] = repo
-    env = common.driver_env(work, root / "counter")
+    env = common.driver_env(work, root / "counter", PILOT_MARK=str(mark), PILOT_LOG=str(log))
     solo, solo_seconds = common.run_timed(common.driver_command(runner, repos["solo"], check="full"), env)
     outs, seconds = {}, {}
 
@@ -150,19 +157,17 @@ def main(argv=None) -> int:
     p.add_argument("--cross-break", required=True, help="a command that breaks a test of the regression level")
     p.add_argument("--hold", type=float, default=1.0, help="seconds that each exclusive check holds, so that a clash shows")
     args = p.parse_args(argv)
-    if not args.regression_cmd and not common.read_declaration(Path(args.target)).get("levels", {}).get("regression"):
-        print("probe: the cross-step fault needs a regression command (--regression-cmd)", file=sys.stderr)
-        return 2
     target, out = Path(args.target).resolve(), Path(args.out)
     try:
-        full, regression, ids, _ = common.levels_from_target(target, args)
+        full, regression, _, _ = common.levels_from_target(target, args)
         if not regression:
-            raise common.ToolError("the cross-step fault needs a regression command (--regression-cmd)")
+            raise common.ToolError("the cross-step fault needs a regression command: declare levels.regression in "
+                                   "test-levels.toml of the target")
         with common.Scratch(args.scratch, args.keep) as scratch:
             common.check_record_path(out, target, scratch)
             base = common.git(target, "rev-parse", "HEAD")
-            fix = probe_fixture(args, scratch, full, regression, ids)
-            cross = probe_cross(args, scratch, full, regression, ids)
+            fix = probe_fixture(args, scratch)
+            cross = probe_cross(args, scratch)
             exc = probe_exclusive(args, scratch, full)
             lines = ["# Probe record", "", f"base-commit: {base}", f"python-version: {common.python_version()}", "",
                      f"fixture-fault-caught-at: {fix['where']}", f"fixture-fault-exit: {fix['exit']}",

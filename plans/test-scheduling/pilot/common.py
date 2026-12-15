@@ -17,6 +17,10 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]   # the ralph-looper checkout that holds these tools
+sys.path.insert(0, str(ROOT / "lib"))
+import levels  # noqa: E402  (the reader of the declaration, so that the tools and the runner read it in the same way)
+
+BASELINE_COMMIT = "2791d4af56684bdeb22976959b17341b9b688ea6"   # the runner before this plan: criterion 1 baseline
 IDENT = dict(GIT_AUTHOR_NAME="pilot", GIT_AUTHOR_EMAIL="pilot@example.com", GIT_COMMITTER_NAME="pilot",
              GIT_COMMITTER_EMAIL="pilot@example.com")
 PLAN = "pilot"
@@ -86,26 +90,26 @@ def write_record(path: Path, lines: list[str]) -> None:
     path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
 
-def read_declaration(target: Path) -> dict:
-    f = target / "test-levels.toml"
-    return tomllib.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
-
-
 def python_version() -> str:
     return sys.version.split()[0]
 
 
-def count_script(scratch: Path) -> Path:
-    """The counter. Each level of the schedule starts with `bash count.sh LABEL`: one line for each run of a level."""
-    f = scratch / "count.sh"
-    f.write_text('#!/usr/bin/env bash\necho "$1" >> "$PILOT_COUNT"\n')
-    return f
-
-
 def count_cmd(label: str) -> str:
     """The counter as a command with no path, so that no scratch path goes into a tracked file of the clone.
-    The driver passes PILOT_COUNT to gates and level commands (see driver_env)."""
+    The driver passes PILOT_COUNT to the gates (see driver_env). Only the full arm (the old runner) counts this way."""
     return f'echo {label} >> "$PILOT_COUNT"'
+
+
+def baseline_runner(scratch: Path, commit: str) -> Path:
+    """A scratch clone of the runner (this checkout) at COMMIT: the old runner, which ignores test-levels.toml."""
+    if git(ROOT, "cat-file", "-t", f"{commit}^{{commit}}", check=False) != "commit":
+        raise ToolError(f"the baseline commit does not exist in {ROOT.name}: {commit}")
+    dest = scratch / "baseline-runner"
+    git(scratch, "clone", "-q", "--no-hardlinks", "--no-checkout", str(ROOT), str(dest))
+    git(dest, "checkout", "-q", "--detach", commit)
+    if not (dest / "ralph-looper").is_file():
+        raise ToolError(f"the baseline commit has no driver: {commit}")
+    return dest
 
 
 def refresh_indexes(repo: Path) -> None:
@@ -119,32 +123,81 @@ def toml_list(commands) -> str:
     return "[" + ", ".join(json.dumps(c) for c in commands) + "]"
 
 
-def declaration_text(counter: Path, full: list[str], regression: list[str] | None, fixture: str, ids: str | None,
-                     exclusive: bool, timeout: int) -> str:
-    """A declaration for the scratch plan. Each level counts its runs, then runs the commands of the target."""
-    del counter  # kept for the callers; the count is a command with no path (count_cmd)
-    out = ["schema_version = 1", ""]
-    if regression:
-        out += ["[levels.regression]", f"commands = {toml_list([count_cmd('regression'), *regression])}",
-                f"timeout_minutes = {timeout}", ""]
-    out += ["[levels.full]", f"commands = {toml_list([count_cmd('full'), *full])}", f"timeout_minutes = {timeout}",
-            f"exclusive = {'true' if exclusive else 'false'}"]
-    if ids:
-        out.append(f"ids = {json.dumps(ids)}")
-    out += ["", "[[escalate]]", 'reason = "the shared fixture serves many tests"', f"paths = [{json.dumps(fixture)}]",
-            'level = "full"', f"compare_ids = {'true' if ids else 'false'}", ""]
-    return "\n".join(out)
+def set_level_commands(text: str, level: str, commands: list[str]) -> str:
+    """The declaration TEXT with the commands of one level replaced. Every other key stays as it is.
+    The result is parsed and compared with the original: only that list may differ."""
+    lines = text.splitlines(keepends=True)
+    start = next((i for i, x in enumerate(lines) if x.strip() == f"[levels.{level}]"), None)
+    if start is None:
+        raise ToolError(f"the declaration has no [levels.{level}] table")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    key = next((i for i in range(start + 1, end) if re.match(r"\s*commands\s*=\s*\[", lines[i])), None)
+    if key is None:
+        raise ToolError(f"cannot find `commands = [...]` in [levels.{level}] of the declaration")
+    begin = sum(len(x) for x in lines[:key]) + lines[key].index("[")
+    depth, quote, i = 0, "", begin
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c in "\"'":
+            quote = c
+        elif c == "[":
+            depth += 1
+        elif c == "]":
+            depth -= 1
+            if depth == 0:
+                break
+        i += 1
+    else:
+        raise ToolError(f"the commands of [levels.{level}] are not closed")
+    new = text[:begin] + toml_list(commands) + text[i + 1:]
+    want = tomllib.loads(text)
+    want["levels"][level]["commands"] = list(commands)
+    if tomllib.loads(new) != want:
+        raise ToolError(f"cannot change the commands of [levels.{level}] without other changes")
+    return new
+
+
+def load_declaration(target: Path) -> dict:
+    """The checked declaration of the target. The tools never write it in the target."""
+    f = target / "test-levels.toml"
+    if not f.is_file():
+        raise ToolError(f"the target has no test-levels.toml: {target}")
+    try:
+        return levels.load(f)
+    except (levels.Invalid, tomllib.TOMLDecodeError, OSError) as e:
+        raise ToolError(f"test-levels.toml of the target is not valid: {e}")
+
+
+def check_fixture_rule(decl: dict, fixture: str) -> None:
+    """The shared fixture must owe a broader level: it must match an `escalate` rule of the declaration."""
+    rules = decl.get("escalate", [])
+    if not any(levels.matches(fixture, r["paths"]) for r in rules):
+        shown = "; ".join(f"{r['level']} for {', '.join(r['paths'])}" for r in rules) or "none"
+        raise ToolError(f"the fixture file {fixture} matches no escalate rule of test-levels.toml (rules: {shown})")
 
 
 def levels_from_target(target: Path, args) -> tuple[list[str], list[str] | None, str | None, bool]:
-    """Full and regression commands: from the arguments, else from the declaration of the target."""
-    decl = read_declaration(target).get("levels", {})
-    full = [args.full_cmd] if args.full_cmd else list(decl.get("full", {}).get("commands", []))
-    reg = [args.regression_cmd] if args.regression_cmd else (list(decl.get("regression", {}).get("commands", [])) or None)
-    ids = args.ids or decl.get("full", {}).get("ids")
-    if not full:
+    """Full and regression commands, the IDs form and the exclusive flag: from the declaration of the target as it is.
+    A command argument must equal the declared one: a tool does not change the declaration."""
+    if not (target / "test-levels.toml").is_file() and not args.full_cmd:
         raise ToolError("no full command: pass --full-cmd or declare levels.full in test-levels.toml of the target")
-    return full, reg, ids, bool(decl.get("full", {}).get("exclusive", False))
+    decl = load_declaration(target)
+    lv = decl["levels"]
+    full = list(lv["full"]["commands"])
+    reg = list(lv.get("regression", {}).get("commands", [])) or None
+    ids = lv["full"].get("ids")
+    for flag, given, declared in (("--full-cmd", args.full_cmd, full), ("--regression-cmd", args.regression_cmd, reg),
+                                  ("--ids", args.ids, [ids] if ids else None)):
+        if given and declared != [given]:
+            raise ToolError(f"{flag} differs from test-levels.toml of the target. The tools use the declaration as it is: "
+                            "change the declaration of the target, or leave the argument out")
+    check_fixture_rule(decl, args.fixture_file)
+    return full, reg, ids, bool(lv["full"].get("exclusive", False))
 
 
 def step_files(args) -> list[tuple[str, str, str]]:
@@ -184,12 +237,14 @@ def write_plan(repo: Path, steps, gate_for, every: int, plan: str = PLAN) -> Non
     git(repo, "commit", "-q", "-m", "pilot fixture plan")
 
 
-def driver_env(work: Path, counter: Path | None = None) -> dict:
+def driver_env(work: Path, counter: Path | None = None, **extra: str) -> dict:
+    """The environment of a driver. Scratch paths go here, never into a tracked file. EXTRA names start with PILOT_."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(CLEAN_ENV_PREFIXES) and k != "LOCAL_AGENT_CMD"}
     env.update(IDENT, RALPH_WORK=str(work), AGENT_CMD=f"bash {ROOT / 'tests' / 'fake-agent.sh'}", RALPH_AGENT="claude",
                SLEEP_SECS="0", PYTHONDONTWRITEBYTECODE="1")
     if counter:
         env["PILOT_COUNT"] = str(counter)
+    env.update(extra)
     return env
 
 
@@ -213,6 +268,7 @@ def plan_status(repo: Path, sid: str, plan: str = PLAN) -> str:
 
 
 def read_counts(counter: Path) -> dict:
+    """The runs of the full arm (the old runner): the gates count with count_cmd."""
     lines = counter.read_text().split() if counter.exists() else []
     return {k: lines.count(k) for k in ("full", "regression")}
 
@@ -220,6 +276,19 @@ def read_counts(counter: Path) -> dict:
 def evidence_rows(work: Path, repo_name: str, plan: str = PLAN) -> list[dict]:
     f = work / repo_name / plan / "evidence.jsonl"
     return [json.loads(x) for x in f.read_text().splitlines() if x.strip()] if f.exists() else []
+
+
+RUN_KINDS = ("escalation", "checkpoint", "acceptance")
+
+
+def level_runs(work: Path, repo_name: str, plan: str = PLAN) -> dict[tuple[str, str], int]:
+    """The runs of the new runner, from its evidence records: {(level, kind): runs}. A manual check is not a run of the plan."""
+    runs: dict[tuple[str, str], int] = {}
+    for rec in evidence_rows(work, repo_name, plan):
+        if rec.get("kind") in RUN_KINDS and rec.get("level") in ("regression", "full"):
+            key = (rec["level"], rec["kind"])
+            runs[key] = runs.get(key, 0) + 1
+    return runs
 
 
 def add_target_args(p) -> None:

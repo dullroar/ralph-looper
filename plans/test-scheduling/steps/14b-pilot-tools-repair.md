@@ -53,4 +53,13 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+Work done on branch `step/test-scheduling/14b-pilot-tools-repair`, based on `ecb2b2d`.
+
+- `common.py`: the tools never write `test-levels.toml` of the target. `levels_from_target` reads and checks the declaration (with `lib/levels.py`). A `--full-cmd`, `--regression-cmd` or `--ids` that differs from the declaration is an error. The fixture file must match an `escalate` rule, else an error names the file and the rules. New: `baseline_runner` (scratch clone at `--baseline-commit`, default `2791d4af...`, error if the commit is missing), `level_runs` (runs by level and kind from the evidence records), `set_level_commands` (replaces only the commands of one level and proves this by parsing). Removed: `declaration_text`, `count_script`, `read_declaration`.
+- `measure.py`: full arm = old runner, gates count with `count_cmd`. New arm = this runner and the declaration as it is. Runs come from evidence records. The record has the new lines `baseline-runner-commit:` and `new-runs-repeat-N:`. The old lines are the same.
+- `probe.py`: fault probes use the declaration as it is. The exclusive probe changes only the full-level commands in its clones, and needs `exclusive = true` in the declaration (else an error). The marks use `PILOT_MARK` and `PILOT_LOG` from the environment, so no scratch path goes into a tracked file.
+- `tests/test_pilot_tools.py`: the scratch target has a declaration with `ci_workflow`, `ci_only` and an `escalate` rule, a parity test, a generated index with `--check`, and a context check that rejects absolute home and temporary paths. New tests: missing baseline commit, fixture with no rule (measure and probe), command argument that differs from the declaration, `set_level_commands`. The audit test now expects 4 test IDs (the scratch suite has two more tests). No test was removed. The test of "no full command" now uses a target without a declaration.
+
+Gate run: `python3 tests/test_pilot_tools.py` (17 tests, OK, 80 s) and `python3 scripts/check_context.py` (all ok).
+
+Skipped checks: no run on the real `vips_mcp` target (the operator runs the pilot). Remaining risk: a real target whose declaration is not `exclusive = true` makes the exclusive probe stop with an error. Next verification: run `measure.py` and `probe.py` on the pilot target.
