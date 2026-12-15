@@ -1,6 +1,6 @@
 ---
 id: 08-contracts
-status: pending
+status: done
 depends_on: [07-exclusive]
 touches:
   - lib/contracts.py
@@ -14,9 +14,9 @@ touches:
   - docs/fanout.md
 lane: none
 gate: python3 tests/test_contracts.py && python3 tests/test_checkpoint.py && python3 tests/test_evidence.py && python3 tests/test_fanout.py && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T01:37:01Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Trigger consumer checks when a shared contract changes
