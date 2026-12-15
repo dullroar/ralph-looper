@@ -1,6 +1,6 @@
 ---
 id: 06-driver-checkpoints
-status: pending
+status: done
 depends_on: [05-driver-escalation]
 touches:
   - ralph-looper
@@ -12,9 +12,9 @@ touches:
   - tests/run-pwsh.sh
 lane: none
 gate: python3 tests/test_checkpoint.py && bash tests/run.sh && command -v pwsh && bash tests/run-pwsh.sh && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T01:00:41Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Run regression checkpoints and acceptance on the frozen plan head
