@@ -1,0 +1,4 @@
+# Wave "template" of the test-scheduling plan: the child plan test-levels for repo-template.
+# The operator runs it with: --child-env RALPH_RUNNER (the runner checkout that l04-verify uses).
+repo	base	child_plan	mode	source	run
+repo-template	main	test-levels	seed	seeds/repo-template	yes
