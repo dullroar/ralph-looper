@@ -1,6 +1,6 @@
 ---
 id: 14-pilot-seed
-status: pending
+status: done
 depends_on: [13-template-run]
 touches:
   - plans/test-scheduling/seeds/pilot
@@ -9,9 +9,9 @@ touches:
   - tests/test_pilot_tools.py
 lane: none
 gate: python3 tests/test_pilot_tools.py && test -s plans/test-scheduling/seeds/pilot/plan.md && test -s plans/test-scheduling/waves/pilot.tsv && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T03:56:05Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Write the pilot child and its paired measurement
