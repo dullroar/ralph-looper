@@ -1,6 +1,6 @@
 ---
 id: 12-template-seed
-status: pending
+status: done
 depends_on: [11-replay]
 touches:
   - plans/test-scheduling/seeds/repo-template
@@ -8,9 +8,9 @@ touches:
   - plans/test-scheduling/records/seed-check.md
 lane: none
 gate: test -s plans/test-scheduling/seeds/repo-template/goal.md && test -s plans/test-scheduling/seeds/repo-template/plan.md && test -s plans/test-scheduling/waves/template.tsv && test -s plans/test-scheduling/records/seed-check.md && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T03:35:30Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Write the child plan for repo-template
