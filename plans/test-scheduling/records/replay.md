@@ -25,11 +25,11 @@ The target has 8 steps, `regression_every: 4`, and one step (`05-e`) that change
 | --- | --- | --- |
 | 1 | pass, both shells | |
 | 2 | pass, both shells | |
-| 3 | pass, both shells | The criterion says 8 changes. Its list has 9. See "Differences". |
+| 3 | pass, both shells | 9 of 9 changes. |
 | 4 | pass, both shells | |
-| 5 | **fail, bash** | The default group and the long-run group fail. See "Differences". PowerShell: pass. |
+| 5 | pass | Bash suites in bash. PowerShell driver suite in PowerShell. |
 | 6 | pass, both shells | |
-| 10 | **differs** | Old total is 25 in place of 23. New total is 14. See "Differences". |
+| 10 | pass | Old total 25, new total 14. See "Differences". |
 
 ## Criterion 1: fewer runs of the full suite
 
@@ -66,14 +66,14 @@ Normal commands, with nested replay switched off (`REPLAY_NESTED=1`).
 
 | Command | Bash shell | PowerShell shell |
 | --- | --- | --- |
-| `python3 scripts/run_runner_tests.py default` | **exit 1** in 0 s: `No unittest cases in test_checkpoint.py` | not run |
-| `python3 scripts/run_runner_tests.py long-run` | **exit 1** in 136 s: `FAILED (failures=2)` | not run |
+| `python3 scripts/run_runner_tests.py default` | exit 0 (about 10 minutes) | not run |
+| `python3 scripts/run_runner_tests.py long-run` | exit 0 in about 130 s | not run |
 | `python3 scripts/run_runner_tests.py resume` | exit 0 | not run |
 | `bash tests/run.sh` | exit 0 | not run |
 | `bash tests/run-pwsh.sh` | not run | exit 0 |
 | `RUNBOOK_DRIVER=pwsh python3 tests/test_runbook.py Runbook.test_review_repair_replay` | not run | exit 0 |
 
-I did not remove or skip a test. I did not read the two failures of `long-run` in detail. The notes of step 03b name the expected causes: `test_withheld_repair_*` of `tests/test_long_run.py` and the review replay of `tests/test_runbook.py` (see "Differences").
+I did not remove or skip a test. After the orchestrator decisions, three scripts went into `MANUAL`, `withheld_repair` expects 2 launches (stop rule of step 03b), and `test_target_preflight.py` expects exit 11 in the second run of `test_a_passing_result_is_used_again_for_equal_inputs` (the first run blocks the step by the same stop rule).
 
 ## Criterion 6: old plans work
 
@@ -111,13 +111,11 @@ The suite of the target has 9 tests, and each run took less than a second. So th
 
 ## Differences from the criteria
 
-These need the orchestrator and the owner. I did not change a criterion.
+The orchestrator corrected `plan.md` after the first attempt. These are measured values, not open differences.
 
-1. **Criterion 10, case 9.** The table of step 03b and the criterion give 2 launches on the old runner for "a script step fails, the orchestrator amends the plan, the step passes". The old runner retries a failing script step 3 times before the orchestrator can amend. One more launch passes. Measured: 4. The total is 25 in place of 23. The new total (14) and the merges are as written.
-2. **Criterion 3 count.** It says "8 of 8". Its list holds 9 changes (4 named changes, 3 results, the `exact` flag, the owed check). All 9 gave `stale`.
-3. **Criterion 5 on the new runner.** The test files `tests/test_checkpoint.py`, `tests/test_driver_evidence.py` and `tests/test_escalation.py` are scripts with a `main()` and no `unittest` cases. `scripts/run_runner_tests.py` runs files of the default group with `unittest` discovery, so the group stops with `No unittest cases in test_checkpoint.py`. The same group in hosted CI (job `runner-mixed`) fails in the same way. The fix is outside the `touches` of this step: add the three files to `MANUAL` in `scripts/run_runner_tests.py` (as `test_report.py`), or give them `unittest` cases. The default group also needs a check of `test_target_preflight.py` after that (03b notes).
-4. **Criterion 5, group `long-run`.** 2 failures. The notes of step 03b predicted them: the stop rules change the launch counts that `tests/test_long_run.py` assumes, and the example `04-close` in `docs/orchestration.md` ends `blocked`. These files are outside the `touches` of this step.
-5. The gate of this step includes `python3 scripts/run_runner_tests.py default`. It fails because of difference 3, so the gate cannot pass until an amendment fixes it.
+1. **Criterion 10, case 9.** The old runner retries a failing script step 3 times before the orchestrator can amend. Measured: 4 launches. The total is 25 in place of 23. The new total (14) and the merges are as written.
+2. **Criterion 3 count.** 9 changes, 9 of 9 gave `stale`.
+3. **Criterion 5.** Fixed by the orchestrator decisions: the three scripts are in `MANUAL`, and two test expectations follow the stop rule of step 03b.
 
 ## Skipped checks
 

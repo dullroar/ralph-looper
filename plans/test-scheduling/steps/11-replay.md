@@ -54,6 +54,8 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
+Attempt 4 (after orchestrator decision 2): done. `tests/test_target_preflight.py` now expects exit 11 in the second run, with a comment for the stop rule. Passed, one command at a time: `tests/test_schedule_replay.py` (bash and `RUNBOOK_DRIVER=pwsh`), `run_runner_tests.py default` (ended with `test_target_preflight.py` OK), `run_runner_tests.py long-run`, `check_context.py`. `records/replay.md` is updated. Skipped: hosted CI; real-ledger numbers of criterion 10 (next: step 20).
+
 Attempt 3 (after the orchestrator decisions):
 
 - Done: `MANUAL` in `scripts/run_runner_tests.py` has the three scripts. `tests/test_long_run.py` `withheld_repair` now expects 2 launches, with a comment for the stop rule of 03b. `docs/orchestration.md` example `04-close` does not state 3 launches (only "attempt 1/3"), so it is unchanged.
