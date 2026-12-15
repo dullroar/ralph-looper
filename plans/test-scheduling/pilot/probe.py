@@ -52,6 +52,7 @@ def fault_plan(args, scratch: Path, name: str, full, regression, ids, step_cmds,
     for sid, files, _ in steps:
         step = repo / "plans" / common.PLAN / "steps" / f"{sid}.md"
         step.write_text(step.read_text().replace(f"  - {files[0]}\n", "".join(f"  - {x}\n" for x in dict.fromkeys(files)), 1))
+    common.refresh_indexes(repo)
     common.git(repo, "add", "-A")
     if common.git(repo, "diff", "--cached", "--name-only"):
         common.git(repo, "commit", "-q", "-m", "widen touches")

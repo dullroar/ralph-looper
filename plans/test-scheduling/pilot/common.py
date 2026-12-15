@@ -102,6 +102,19 @@ def count_script(scratch: Path) -> Path:
     return f
 
 
+def count_cmd(label: str) -> str:
+    """The counter as a command with no path, so that no scratch path goes into a tracked file of the clone.
+    The driver passes PILOT_COUNT to gates and level commands (see driver_env)."""
+    return f'echo {label} >> "$PILOT_COUNT"'
+
+
+def refresh_indexes(repo: Path) -> None:
+    """Regenerate the generated indexes of the clone, if the target has them, so that its context check passes."""
+    if (repo / "scripts" / "build_indexes.py").is_file():
+        subprocess.run([sys.executable, "scripts/build_indexes.py"], cwd=repo, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+
+
 def toml_list(commands) -> str:
     return "[" + ", ".join(json.dumps(c) for c in commands) + "]"
 
@@ -109,12 +122,12 @@ def toml_list(commands) -> str:
 def declaration_text(counter: Path, full: list[str], regression: list[str] | None, fixture: str, ids: str | None,
                      exclusive: bool, timeout: int) -> str:
     """A declaration for the scratch plan. Each level counts its runs, then runs the commands of the target."""
-    head = f"bash {counter}"
+    del counter  # kept for the callers; the count is a command with no path (count_cmd)
     out = ["schema_version = 1", ""]
     if regression:
-        out += ["[levels.regression]", f"commands = {toml_list([f'{head} regression', *regression])}",
+        out += ["[levels.regression]", f"commands = {toml_list([count_cmd('regression'), *regression])}",
                 f"timeout_minutes = {timeout}", ""]
-    out += ["[levels.full]", f"commands = {toml_list([f'{head} full', *full])}", f"timeout_minutes = {timeout}",
+    out += ["[levels.full]", f"commands = {toml_list([count_cmd('full'), *full])}", f"timeout_minutes = {timeout}",
             f"exclusive = {'true' if exclusive else 'false'}"]
     if ids:
         out.append(f"ids = {json.dumps(ids)}")
@@ -166,6 +179,7 @@ def write_plan(repo: Path, steps, gate_for, every: int, plan: str = PLAN) -> Non
             f"---\nid: {sid}\nstatus: pending\ndepends_on: [{previous}]\ntouches:\n  - {file}\nlane: none\n"
             f"agent: script\nrun: {run}\ngate: {gate_for(n, file)}\n---\n# {sid}\n")
         previous = sid
+    refresh_indexes(repo)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "pilot fixture plan")
 

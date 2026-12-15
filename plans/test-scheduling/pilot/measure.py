@@ -43,7 +43,7 @@ def prepare(arm: str, args, scratch: Path, name: str, full, regression, ids, exc
         if (repo / "test-levels.toml").exists():
             common.git(repo, "rm", "-q", "-f", "test-levels.toml")
         whole = " && ".join(full)
-        gate = lambda n, f: f"bash {count} full && {whole} && {marker(n, f)}"  # noqa: E731
+        gate = lambda n, f: f"{common.count_cmd('full')} && {whole} && {marker(n, f)}"  # noqa: E731
         every = 0
     else:
         text = common.declaration_text(count, full, regression, args.fixture_file, ids, exclusive, 30)
