@@ -18,6 +18,11 @@ Usage:
                ends the run at once. Else the full level runs with its test IDs.
   check        Run a level on HEAD now. The record has kind `manual`. It prints the duration of each command,
                so a planner can see the time "alone" and "under load" (the load average is printed too).
+  contract     checkpoint.py contract REPO PLAN WORK HEAD --base BASE [--shell S] [--default-timeout MIN]
+               The owed check before the merge. If the change from BASE to HEAD matches a `[[contract]]` rule, run its
+               `check` in a detached worktree of HEAD. On a pass, write one owed record for each consumer
+               (lib/contracts.py discharges them). On a failure: exit 13, no record. No match: nothing happens.
+               Acceptance fails while a record is owed for the plan head (ACCEPTANCE BLOCKED).
   escalate     checkpoint.py escalate [--batch-dir DIR --self STEP] -- USAGE-ARGS...
                The owed-level check of a step (lib/usage.py --escalate, with the same arguments). If the owed level has
                `exclusive = true`, it first waits until the batch peers have finished their work (DIR/<step>.done) or
@@ -46,6 +51,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import contracts  # noqa: E402
 import evidence  # noqa: E402
 import levels  # noqa: E402
 import usage  # noqa: E402
@@ -242,8 +248,8 @@ def after_batch(ctx, every: int) -> int:
     return FAILED
 
 
-def acceptance(ctx) -> int:
-    repo, work, head, target = ctx["repo"], ctx["work"], ctx["head"], ctx["target"]
+def fresh_acceptance(repo, work, head: str, target: Target):
+    """The fresh acceptance record of the full level for the tree of HEAD, or None."""
     tree = git(repo, "rev-parse", f"{head}^{{tree}}")
     command, declaration = target.digests("full")
     want = {"tree": tree, "level": "full", "command_digest": command, "declaration_digest": declaration}
@@ -251,9 +257,54 @@ def acceptance(ctx) -> int:
     for i, rec in enumerate(records):
         if rec.get("kind") == "acceptance" and rec.get("level") == "full" \
                 and evidence.first_reason(rec, i, records, want) is None:
-            print("acceptance: a fresh record of the full level exists for this tree; the level does not run again")
-            print(f"ACCEPTED: full at {head[:12]} tree {tree[:12]}")
-            return 0
+            return rec
+    return None
+
+
+def contract_check(ctx, base: str) -> int:
+    """The owed check before the merge: run the `check` of each contract rule that the change from BASE to HEAD
+    matches, in a detached worktree of HEAD. If all pass, write one owed record for each consumer."""
+    repo, plan, work, head = ctx["repo"], ctx["plan"], ctx["work"], ctx["head"]
+    try:
+        rules = contracts.matched_rules(repo, base, head)
+    except contracts.Error as exc:
+        raise Error(str(exc)) from exc
+    if not rules:
+        return 0
+    folder = Path(work) / "checkpoint" / "contract-tree"
+    drop_tree(repo, folder)
+    made = subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(folder), head],
+                          capture_output=True, text=True)
+    if made.returncode != 0:
+        raise Error(f"cannot make the contract worktree: {made.stderr.strip()}")
+    logs = Path(work) / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    try:
+        for rule in rules:
+            log = logs / f"contract-check-{rule['name']}-{head[:12]}.out"
+            _, result = usage.run_commands(str(folder), log, [rule["check"]], ctx["shell"], ctx["default_timeout"])
+            if result != "pass":
+                print(f"CONTRACT CHECK FAILED: {rule['name']} at {head[:12]} (result {result}); log: logs/{log.name}")
+                return FAILED
+    finally:
+        drop_tree(repo, folder)
+    keys = contracts.write_owed(repo, plan, work, head, rules)
+    print(f"CONTRACT CHECK PASSED: {', '.join(r['name'] for r in rules)} at {head[:12]}; owed: {', '.join(keys)}")
+    return 0
+
+
+def acceptance(ctx) -> int:
+    repo, work, head, target = ctx["repo"], ctx["work"], ctx["head"], ctx["target"]
+    tree = git(repo, "rev-parse", f"{head}^{{tree}}")
+    owed = contracts.outstanding(repo, work, head)
+    if owed:
+        for o in owed:
+            print(f"ACCEPTANCE BLOCKED: {contracts.describe(o, repo, ctx['plan'], work)}")
+        return FAILED
+    if fresh_acceptance(repo, work, head, target):
+        print("acceptance: a fresh record of the full level exists for this tree; the level does not run again")
+        print(f"ACCEPTED: full at {head[:12]} tree {tree[:12]}")
+        return 0
     done = run_level(ctx, head, "full", "acceptance", "head", True)
     if done["result"] == "pass":
         print(f"ACCEPTED: full at {head[:12]} tree {done['tree'][:12]}")
@@ -356,11 +407,12 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["escalate"]:
         return escalate(argv[1:])
     ap = argparse.ArgumentParser(add_help=False)
-    ap.add_argument("mode", choices=("after-batch", "acceptance", "check"))
+    ap.add_argument("mode", choices=("after-batch", "acceptance", "check", "contract"))
     ap.add_argument("repo")
     ap.add_argument("plan")
     ap.add_argument("work")
     ap.add_argument("head")
+    ap.add_argument("--base", default="")
     ap.add_argument("--every", type=int, default=0)
     ap.add_argument("--level", default="")
     ap.add_argument("--shell", choices=("bash", "pwsh"), default="bash")
@@ -385,6 +437,10 @@ def main(argv: list[str]) -> int:
                 return 0
             ctx = {"repo": a.repo, "plan": a.plan, "work": a.work, "head": head, "target": target,
                    "shell": a.shell, "default_timeout": a.default_timeout}
+            if a.mode == "contract":
+                if not a.base:
+                    raise Error("contract needs --base")
+                return contract_check(ctx, git(a.repo, "rev-parse", a.base))
             if a.mode == "after-batch":
                 return after_batch(ctx, a.every)
             if a.mode == "acceptance":

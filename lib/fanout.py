@@ -56,7 +56,7 @@ RUNTIME_ENV = (
     "DOCKER_CONTEXT", "SSL_CERT_FILE", "SSL_CERT_DIR",
 )
 AGENTS = ("claude", "codex", "copilot", "local")
-EVIDENCE = re.compile(r"gate passed \d{4}-\d{2}-\d{2} \(driver-verified\)")
+EVIDENCE = re.compile(r"gate passed \d{4}-\d{2}-\d{2}( at tree [0-9a-f]+)? \(driver-verified\)")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -517,6 +517,29 @@ def check_result(wave, row, rec, plan_sha):
                 f"{name}: step {step} gate text differs from the seed and from every recorded operator amendment")
 
 
+def check_acceptance(rec):
+    """A child whose base has a test-levels.toml needs a fresh acceptance record for its final commit and no owed
+    contract check. A child without a declaration passes as before. Raise FanoutError if the proof is missing."""
+    import checkpoint
+    import contracts
+    import usage
+    name, repo, final = rec["repo"], Path(rec["path"]), rec["final_sha"]
+    if not rec.get("base_sha") or usage.declaration_at(str(repo), rec["base_sha"]) is None:
+        return
+    with tempfile.TemporaryDirectory(prefix="fanout-decl-") as tmp:
+        try:
+            target = checkpoint.Target(repo, final, tmp)
+            require(target.data is not None, f"{name}: the base has test-levels.toml and the final commit does not")
+            fresh = checkpoint.fresh_acceptance(repo, rec["runtime"], final, target)
+        except (checkpoint.Error, OSError) as exc:
+            raise FanoutError(f"{name}: cannot read the acceptance evidence: {exc}") from exc
+    require(fresh is not None,
+            f"{name}: no fresh acceptance record of the full level for the final commit {final[:12]}. "
+            "Run the driver again, or run `ralph-looper --check full`")
+    owed = contracts.outstanding(repo, rec["runtime"], final)
+    require(not owed, f"{name}: contract check owed: " + ", ".join(f"{o['contract']}@{o.get('consumer')}" for o in owed))
+
+
 def verify_target(wave, row):
     name, child = row["repo"], row["child_plan"]
     rec = wave.record(row)
@@ -535,6 +558,7 @@ def verify_target(wave, row):
             f"{name}: plan/{child} differs from the recorded plan SHA and its recorded follow-ups")
     check_result(wave, row, rec, rec["final_sha"])
     require(gate_digest(rec["runtime"]) == rec.get("gate_digest"), f"{name}: gate logs have changed")
+    check_acceptance(rec)
     return f"done {plan_sha}{amendment_note(rec)}"
 
 

@@ -471,6 +471,42 @@ class FanoutTest(unittest.TestCase):
         self.assert_base_untouched("gamma")
         self.assert_base_untouched("beta")
 
+    def test_verify_requires_fresh_acceptance_where_the_base_declares_levels(self):
+        repo = self.make_repo("delta")
+        (repo / "test-levels.toml").write_text(
+            'schema_version = 1\n\n[levels.full]\ncommands = ["true"]\ntimeout_minutes = 2\n')
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "declare levels")
+        self.bases["delta"] = git(repo, "rev-parse", "HEAD")
+        self.wave([("delta", "main", CHILD, "seed", f"seeds/{CHILD}", "yes")])
+        code, out = self.fanout("run")
+        self.assertEqual(code, 0, out)
+        code, out = self.fanout("verify")
+        self.assertEqual(code, 0, out)
+        self.assertIn("delta: verified done", out)
+        runtime = Path(self.record("delta")["runtime"])
+        ledger = runtime / "evidence.jsonl"
+        kept = ledger.read_text()
+        self.assertIn('"kind": "acceptance"', kept)
+
+        # No acceptance record: verify fails and names the final commit.
+        ledger.write_text("".join(line for line in kept.splitlines(keepends=True) if '"acceptance"' not in line))
+        code, out = self.fanout("verify")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no fresh acceptance record of the full level for the final commit", out)
+
+        # An owed contract check for the final commit fails verify, also with the acceptance record in place.
+        final = self.record("delta")["final_sha"]
+        owed = {"kind": "owed", "role": "head", "level": "full", "tree": "t", "commit": final, "exact": True,
+                "contract": "shape", "consumer": "cons-x", "command_digest": "d", "result": "pass", "schema": 1}
+        ledger.write_text(kept + json.dumps(owed) + "\n")
+        code, out = self.fanout("verify")
+        self.assertEqual(code, 1, out)
+        self.assertIn("contract check owed: shape@cons-x", out)
+        ledger.write_text(kept)
+        code, out = self.fanout("verify")
+        self.assertEqual(code, 0, out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
