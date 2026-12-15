@@ -20,6 +20,7 @@ evidence: ""
 
 ## Change
 
+- Bash works. `docker` is not on the allowlist, so a direct `docker ...` call is refused; that refusal is for that command only. Run the suite as `bash scripts/test_docker.sh`, or through the audit tool with `python3 -I <runner>/...`. A refused command is not a refused Bash: try the next command.
 - This repository may lack `scripts/build_indexes.py`, `scripts/check_context.py` or `plans/AGENTS.md`. Run a script only if it exists; the gate does the same. Create no `plans/AGENTS.md`. A `python3 -I` call with a literal path outside this worktree is allowed. To list or read files there, use the Glob and Read tools, not `ls` or `cat`.
 - Find the runner as in `f01-audit`. Check `lib/levels.py`, `lib/checkpoint.py`, `lib/evidence.py` and `lib/suite_ids.py`.
 - `test-levels.toml` (new, at the root): `schema_version = 1` and `[levels.full]` with the documented test command and the checks of the audit. `ids` from the audit. `timeout_minutes`: three times the median, at least 10. If a workflow runs some tests, set `ci_workflow` and put each CI-only command in `ci_only`. No other level.
