@@ -1,6 +1,6 @@
 ---
 id: 20-verify
-status: pending
+status: done
 depends_on: [19-coverage]
 touches:
   - plans/test-scheduling/records/verification.md
@@ -8,9 +8,9 @@ touches:
   - memory/AGENTS.md
 lane: none
 gate: python3 scripts/run_runner_tests.py long-run && python3 scripts/run_runner_tests.py resume && python3 scripts/run_runner_tests.py default && bash tests/run.sh && command -v pwsh && bash tests/run-pwsh.sh && RUNBOOK_DRIVER=pwsh python3 tests/test_runbook.py Runbook.test_review_repair_replay && python3 scripts/plan_preflight.py --all && test -s plans/test-scheduling/records/verification.md && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T18:48:15Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Fill the acceptance table and run the full check
@@ -38,4 +38,10 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+- Saved work: `records/verification.md` (acceptance table, gaps), `memory/test-ci-efficiency.md` (lessons). Indexes rebuilt.
+- Passed in this run on `145de34`: `long-run`, `resume`, `plan_preflight.py --all`, `check_context.py`, `which pwsh` (7.7.1). `default` ran all files up to `test_schedule_replay.py`; it was still running when I stopped.
+- Update: `default`, `bash tests/run.sh`, `bash tests/run-pwsh.sh` and the PowerShell review replay all passed after the first note. Every gate command passed. The only open item is the hosted job times.
+- Hosted job times (head and `2791d4a`) not read: `gh` is denied to the worker. Recorded in `records/verification.md`.
+- Observed phase: gate
+- Missing permission or path: `gh run` read access, none else
+- Next verification: run the gate; then replace each PENDING row in `records/verification.md` with the result.

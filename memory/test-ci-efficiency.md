@@ -36,6 +36,22 @@ These practices apply to this repository as of December 2026.
   the first attempt; a retry after `blocked` or `partial` merged 0 of 18 times;
   95% of merged attempts took under 24 minutes; plans with broad gates spent
   24% to 41% of their time in checks after the worker.
+- What the pilot and the fleet taught, as of 2026-12-15:
+  - Pilot (`vips_mcp`): full-suite runs fell 50.0% (6 to 3) and median wall
+    time fell 47.4%, with equal test IDs. The reduction has no margin. One
+    target and a fake agent give a mechanism proof, not a fleet-wide gain.
+  - Set the split threshold at a 60 second full suite. Below it, declare
+    only. A target with no hosted tests records the number of tests that
+    hosted CI does not run (`gap-tests`).
+  - A report that logs split in two streams loses test IDs. Print the report
+    to its own stream. A `ci_only` command goes in `ci_only` and never in
+    `commands`. Commit the index entry of a plan before the audit.
+  - Fleet: 37 repositories, 21 adopted, 7 declaration only, 3 deferred,
+    3 exempt, 2 excluded, 1 outstanding (this repository, until publication).
+  - Tokens: no controlled before and after number exists (G2). Do not
+    claim a token saving.
+  - A hosted CI time of the new tests was not read in the step `20-verify`
+    run. Read it from the pull request head before you claim a CI gain.
 - Keep the distinct controls, plan preflight and runner producers. The
   `runner-tests` aggregate requires explicit success from each producer.
   The merge helper requires the current PR head, current base ancestry and
