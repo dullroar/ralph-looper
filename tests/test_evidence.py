@@ -10,6 +10,11 @@ import sys
 import tempfile
 import unittest
 
+# The scratch repositories commit with this identity; a CI runner has no global git identity.
+for _k, _v in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@example.com"),
+               ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@example.com")):
+    os.environ.setdefault(_k, _v)
+
 HERE = pathlib.Path(__file__).resolve().parent.parent
 TOOL = HERE / "lib" / "evidence.py"
 

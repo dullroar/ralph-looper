@@ -32,6 +32,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 FAKE = HERE / "tests" / "fake-agent.sh"
+# The scratch repositories commit with this identity; a CI runner has no global git identity.
+os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+                  GIT_COMMITTER_EMAIL="t@example.com")
 REPORT_TEST = HERE / "tests" / "test_report.py"
 STEP_EVIDENCE = re.compile(r"^evidence: gate passed \d{4}-\d{2}-\d{2} at tree [0-9a-f]{12} "
                            r"\((operator step, )?driver-verified\)$", re.M)

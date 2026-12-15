@@ -15,6 +15,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+# The scratch repositories commit with this identity; a CI runner has no global git identity.
+for _k, _v in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@example.com"),
+               ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@example.com")):
+    os.environ.setdefault(_k, _v)
+
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("check_coverage", ROOT / "plans/archive/test-scheduling/fleet/check_coverage.py")
 cc = importlib.util.module_from_spec(SPEC)

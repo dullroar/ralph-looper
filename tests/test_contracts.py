@@ -28,6 +28,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import pick_step  # noqa: E402
 import check_plan  # noqa: E402
 
+# The scratch repositories commit with this identity; a CI runner has no global git identity.
+for _k, _v in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@example.com"),
+               ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@example.com")):
+    os.environ.setdefault(_k, _v)
+
 CONTRACTS = ROOT / "lib" / "contracts.py"
 CHECKPOINT = ROOT / "lib" / "checkpoint.py"
 GIT_ENV = dict(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",

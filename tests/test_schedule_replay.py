@@ -43,6 +43,11 @@ sys.path.insert(0, str(HERE / "tests"))
 import evidence  # noqa: E402
 import test_retry_policy as retry_cases  # noqa: E402
 
+# The scratch repositories commit with this identity; a CI runner has no global git identity.
+for _k, _v in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@example.com"),
+               ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@example.com")):
+    os.environ.setdefault(_k, _v)
+
 DRIVER = os.environ.get("RUNBOOK_DRIVER", "bash")
 PLAN = "replay"
 STEPS = ["01-a", "02-b", "03-c", "04-d", "05-e", "06-f", "07-g", "08-h"]

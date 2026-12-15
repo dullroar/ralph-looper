@@ -26,6 +26,11 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 import test_fanout as tf  # noqa: E402
 
+# The scratch repositories commit with this identity; a CI runner has no global git identity.
+for _k, _v in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@example.com"),
+               ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@example.com")):
+    os.environ.setdefault(_k, _v)
+
 # A timed command. It marks itself active, looks for the active mark of another command, holds a moment
 # so that the other can see it, and logs "<name> overlap|alone <start> <end>".
 TIMED = """\
@@ -223,7 +228,8 @@ class LockTest(Base):
                     self.assertEqual(holder.stdout.readline().strip(), "held")
                     driver = subprocess.Popen(DRIVERS.cmd(kind, repo, "p", check="full"), env=self.env, text=True,
                                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                    time.sleep(2.5)
+                    # The bound below is 2 s; the wait leaves 2 s for the driver to start (pwsh is slow on a busy host).
+                    time.sleep(4.0)
                     self.assertIsNone(driver.poll(), "control: the driver must wait while the holder is alive")
                     self.assertFalse((self.shared / "timed.log").exists())
                     holder.send_signal(signal.SIGKILL)
