@@ -1,0 +1,44 @@
+---
+id: 14c-pilot-exclusive-probe
+status: pending
+depends_on: [14b-pilot-tools-repair]
+touches:
+  - plans/test-scheduling/pilot/common.py
+  - plans/test-scheduling/pilot/probe.py
+  - tests/test_pilot_tools.py
+lane: none
+gate: python3 tests/test_pilot_tools.py && python3 scripts/check_context.py
+claimed_by: ""
+claimed_at: ""
+evidence: ""
+---
+
+# Measure exclusive checks from the evidence records, not from extra commands
+
+## Why
+
+The orchestrator added this step during the run. In the pilot child (`vips_mcp`, step `p04-probe`), the exclusive probe still adds commands to `levels.full.commands` (`exclusive_commands`: a start mark, the full commands, `sleep`, an end mark). The full level runs the Docker suite, and that suite runs the target's parity test, which compares `levels.full.commands` with the hosted workflow. Three parity tests fail, so every exclusive check exits 13 and the probe cannot report overlaps. Step 14b removed the other changes of the declaration. This one is left.
+
+## Change
+
+In `plans/test-scheduling/pilot/probe.py` (and `common.py` if a helper belongs there):
+
+- The exclusive probe never changes `test-levels.toml`. It runs `--check full` on clones with the target declaration as it is: one check alone, then two checks from two drivers at the same time.
+- Read each check from the evidence record that the driver writes (`evidence_rows`, `kind: manual`, `level: full`). Compute its interval: end from the record time, start as end minus the sum of the command durations (`commands[].ms`). Confirm in `lib/checkpoint.py` and `lib/evidence.py` when the record time is taken, and state the rule in a comment. If the precision of the record time is one second, say so in the record.
+- Count overlaps between the two concurrent checks from those intervals. Report the lock wait of each check from `conditions.lock_wait_ms`, the duration alone, and the durations under load.
+- Remove the mark script, `PILOT_MARK`, `PILOT_LOG` and `--hold` if nothing else needs them. Keep the record lines that the pilot gate reads: `exclusive-overlaps: <n>`, `exclusive-lock-wait-ms: ...`, `exclusive-duration-alone-seconds: ...`, `exclusive-duration-under-load-seconds: ...`, `exclusive-exits: ...`.
+- Keep the fixture probe and the cross probe as they are.
+
+In `tests/test_pilot_tools.py`: the scratch target has the parity-style test of step 14b. The exclusive probe must finish on it with exit 0 for each check and `exclusive-overlaps: 0`. Add a test where two intervals overlap (from crafted records) so that the overlap count cannot pass by accident. Keep the existing tests.
+
+## Do not change
+
+The seed of the pilot child. The gate. The runner outside `plans/test-scheduling/pilot/`.
+
+## Done when
+
+The gate passes. Record the revision, the commands, the results and each skipped check in this file.
+
+## Resume notes
+
+(none)

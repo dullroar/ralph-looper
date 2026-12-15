@@ -44,7 +44,8 @@ The measured cost is mostly in two repositories that the owner deferred. Most ot
 | [13-template-run](steps/13-template-run.md) | Operator: run and publish the template child | 12 |
 | [14-pilot-seed](steps/14-pilot-seed.md) | The child plan and the paired measurement for the pilot | 13 |
 | [14b-pilot-tools-repair](steps/14b-pilot-tools-repair.md) | The pilot tools leave the target's declaration and tests intact; the full arm uses the old runner (added during the run) | 14 |
-| [15-pilot-run](steps/15-pilot-run.md) | Operator: run and publish the pilot | 14, 14b |
+| [14c-pilot-exclusive-probe](steps/14c-pilot-exclusive-probe.md) | The exclusive probe reads the evidence records and leaves the declaration intact (added during the run) | 14b |
+| [15-pilot-run](steps/15-pilot-run.md) | Operator: run and publish the pilot | 14, 14b, 14c |
 | [16-pilot-lessons](steps/16-pilot-lessons.md) | Measured pilot results and the rule for each remaining target | 15 |
 | [17-owner-go](steps/17-owner-go.md) | Operator: the owner decision about the fleet | 16 |
 | [18-fleet](steps/18-fleet.md) | Operator: run and publish the remaining children in bounded waves | 17 |
