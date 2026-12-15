@@ -39,4 +39,16 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+The work is written. The gate cannot pass. Evidence is in `plans/test-scheduling/records/replay.md`.
+
+- Written: `tests/test_schedule_replay.py` (both shells, criteria 1 to 6 and 10), `records/replay.md`.
+- Passed in both shells: criteria 1, 2, 3, 4, 6 and the synthetic `retry_stats.py` check. `bash tests/run.sh`, `resume` group and `bash tests/run-pwsh.sh` pass.
+- Failing command: `python3 scripts/run_runner_tests.py default` (exit 1, `No unittest cases in test_checkpoint.py`). `tests/test_checkpoint.py`, `tests/test_driver_evidence.py` and `tests/test_escalation.py` have no `unittest` cases and are not in `MANUAL` of `scripts/run_runner_tests.py`. Hosted CI has the same failure. Amendment needed outside `touches`.
+- Failing command: `python3 scripts/run_runner_tests.py long-run` (exit 1, 2 failures). Expected cause: see 03b notes (`tests/test_long_run.py`, `docs/orchestration.md` example). Not read in detail.
+- Criterion 10 cannot pass as written: case 9 on the old runner gives 4 launches, not 2. Total 25 in place of 23. New total 14 is right. Criterion 3 says 8 changes; its list has 9 (all stale). The owner decides.
+- Working revision: the commit of this step on branch `step/test-scheduling/11-replay`.
+- Observed phase: gate.
+- Saved work: the two files above.
+- Missing permission or path: `scripts/run_runner_tests.py` and the three test files are outside `touches`.
+- Next verification: after the amendment, `python3 scripts/run_runner_tests.py default`, then the gate of this step.
+- Skipped: the `default` and `long-run` suites do not pass; hosted CI not run; real-ledger numbers of criterion 10 not re-measured.
