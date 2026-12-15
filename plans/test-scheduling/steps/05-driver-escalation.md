@@ -1,6 +1,6 @@
 ---
 id: 05-driver-escalation
-status: pending
+status: done
 depends_on: [01-levels, 02-suite-ids, 02b-suite-summary, 04-driver-evidence]
 touches:
   - ralph-looper
@@ -15,9 +15,9 @@ touches:
   - tests/run-pwsh.sh
 lane: none
 gate: python3 tests/test_escalation.py && python3 tests/test_resume_amendment.py && python3 tests/test_explain_batch.py && bash tests/run.sh && command -v pwsh && bash tests/run-pwsh.sh && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T00:15:25Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Run the owed level before the merge of a step
