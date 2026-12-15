@@ -222,7 +222,7 @@ def tables(form, *ledgers):
         if form == "md":
             lines = [x.strip("| ").replace(" | ", "\t") for x in lines if not x.startswith("| ---")]
         out.append([x.split("\t") for x in lines])
-    return out
+    return out[:3]   # runs, attempt evidence, totals. The early-stop tables are tested below.
 
 
 with tempfile.TemporaryDirectory() as d:
@@ -332,5 +332,106 @@ with tempfile.TemporaryDirectory() as d:
     expect(totals[0], "empty", launches=0, first_gate_pass_rate=None, first_merge_rate=None,
            launches_per_merged_step=None)
     expect(dict(zip(*tables("tsv", one)[2])), "empty tsv", first_merge_rate="n/a", launches_per_merged_step="n/a")
+
+
+# ---- early stops: escalated steps by reason, and the attempts by number with their merges ----
+def early(one, *lines):
+    one.write_text("\n".join(lines) + "\n")
+    r = run("--ledger", str(one), "--format", "json")
+    check(r.returncode == 0, "report failed: " + r.stderr)
+    return json.loads(r.stdout)
+
+
+with tempfile.TemporaryDirectory() as d:
+    one = pathlib.Path(d) / "plan-a" / "ledger.jsonl"
+    one.parent.mkdir()
+    data = early(
+        one,
+        # 01-a: a stop, then a merge after the orchestrator reopened the step. It still counts one time.
+        rec("start", "a1", "01-a", "claude"),
+        rec("outcome", "a1", "01-a", "claude", disposition="escalated", reason="worker-blocked", stage="gate",
+            gate="fail"),
+        *launch("a2", "01-a", "claude", "merged", attempt=2),
+        # 02-b: stopped for another reason. 03-c: a stop record has no reason. 04-d: a plain failure.
+        rec("outcome", "b1", "02-b", "claude", disposition="escalated", reason="no-progress", stage="gate", gate="fail"),
+        rec("outcome", "c1", "03-c", "claude", disposition="escalated", stage="gate", gate="fail"),
+        *launch("d1", "04-d", "claude", "failed", gate="fail", stage="gate"),
+        *launch("d2", "04-d", "claude", "merged", attempt=2),
+        *launch("d3", "04-d", "claude", "merged", attempt=3),
+    )
+    check(data["escalated"] == [{"reason": "no-progress", "steps": 1}, {"reason": "unknown", "steps": 1},
+                                {"reason": "worker-blocked", "steps": 1}],
+          f"escalated by reason wrong: {data['escalated']}")
+    check(data["attempts_by_number"] == [{"attempt": 1, "launches": 4, "merges": 0},
+                                         {"attempt": 2, "launches": 2, "merges": 2},
+                                         {"attempt": 3, "launches": 1, "merges": 1}],
+          f"attempts by number wrong: {data['attempts_by_number']}")
+    for r in data["rows"]:
+        check(r["unconfirmed_outcomes"] == 0, "an escalated outcome is a known outcome")
+    # the md and tsv formats print the two tables after the totals
+    for form in ("md", "tsv"):
+        r = run("--ledger", str(one), "--format", form)
+        blocks = r.stdout.strip().split("\n\n")
+        check(len(blocks) == 5, f"{form}: expected five tables, got {len(blocks)}")
+        check("worker-blocked" in blocks[3] and "attempt" in blocks[4], f"{form}: early-stop tables wrong")
+
+    # the reason of a stop is a word. The record has the reason and no path.
+    record(one, "--record", "outcome", "--step", "05-e", "--route", "claude", "--attempt", "1", "--stage", "gate",
+           "--disposition", "escalated", "--reason", "no-progress")
+    rec_line = json.loads(one.read_text().splitlines()[-1])
+    check(rec_line["disposition"] == "escalated" and rec_line["reason"] == "no-progress", f"record wrong: {rec_line}")
+    # a record without a reason has no key
+    record(one, "--record", "outcome", "--step", "06-f", "--route", "claude", "--attempt", "1",
+           "--disposition", "failed")
+    check("reason" not in json.loads(one.read_text().splitlines()[-1]), "a record without a reason must have no key")
+
+    # an old ledger without the new field: no escalated step, the attempts are still counted
+    old = early(one, run_line("01-a", "claude", 1), gate_line("01-a", "claude", 1, "pass"),
+                run_line("02-b", "claude", 1), gate_line("02-b", "claude", 1, "fail"),
+                run_line("02-b", "claude", 2), gate_line("02-b", "claude", 2, "pass"))
+    check(old["escalated"] == [], "an old ledger has no escalated step")
+    check(old["attempts_by_number"] == [{"attempt": 1, "launches": 2, "merges": 0},
+                                        {"attempt": 2, "launches": 1, "merges": 0}],
+          f"old ledger attempts wrong: {old['attempts_by_number']}")
+
+# ---- gate time: the gate line and the outcome line can have gate_ms; old lines stay valid ----
+with tempfile.TemporaryDirectory() as d:
+    one = pathlib.Path(d) / "plan-a" / "ledger.jsonl"
+    one.parent.mkdir()
+    record(one, "--record-gate", "pass", "--step", "01-a", "--route", "claude", "--attempt", "1", "--gate-ms", "1500")
+    check(json.loads(one.read_text().splitlines()[-1])["gate_ms"] == 1500, "the gate line has no gate_ms")
+    record(one, "--record-gate", "pass", "--step", "01-b", "--route", "claude", "--attempt", "1")
+    check("gate_ms" not in json.loads(one.read_text().splitlines()[-1]), "a gate line without a time has no key")
+    record(one, "--record", "outcome", "--step", "01-a", "--route", "claude", "--attempt", "1", "--gate", "pass",
+           "--gate-ms", "1500", "--disposition", "merged", "--stage", "merge")
+    check(json.loads(one.read_text().splitlines()[-1])["gate_ms"] == 1500, "the outcome line has no gate_ms")
+    # a record with a gate time on both lines counts once; the median and the total are in seconds
+    data = early(
+        one,
+        run_line("01-a", "claude", 1, attempt_id="a1"),
+        json.dumps({"kind": "gate", "step": "01-a", "route": "claude", "attempt": 1, "gate": "pass", "gate_ms": 1500,
+                    "attempt_id": "a1"}),
+        json.dumps({"kind": "outcome", "step": "01-a", "route": "claude", "attempt": 1, "attempt_id": "a1",
+                    "launched": True, "gate": "pass", "gate_ms": 1500, "disposition": "merged", "stage": "merge"}),
+        run_line("02-b", "claude", 1, attempt_id="b1"),
+        json.dumps({"kind": "outcome", "step": "02-b", "route": "claude", "attempt": 1, "attempt_id": "b1",
+                    "launched": True, "gate": "fail", "gate_ms": 2500, "disposition": "failed", "stage": "gate"}),
+        run_line("03-c", "claude", 1),   # an old line: no gate time
+        gate_line("03-c", "claude", 1, "pass"),
+    )
+    row = data["rows"][0]
+    check(row["gate_runs_timed"] == 2 and row["gate_seconds_total"] == 4.0 and row["gate_seconds_median"] == 2.0,
+          f"gate time wrong: {row}")
+    for form in ("md", "tsv"):
+        r = run("--ledger", str(one), "--format", form)
+        first = r.stdout.split("\n\n")[0]
+        check("gate_seconds_total" in first and "gate_seconds_median" in first, f"{form}: no gate time column")
+        check("4.0" in first and "2.0" in first, f"{form}: gate time not printed")
+    # a ledger without any gate time prints n/a, not a number
+    none = early(one, run_line("01-a", "claude", 1), gate_line("01-a", "claude", 1, "pass"))
+    check(none["rows"][0]["gate_seconds_total"] is None and none["rows"][0]["gate_runs_timed"] == 0,
+          f"old ledger must have no gate time: {none['rows'][0]}")
+    r = run("--ledger", str(one), "--format", "tsv")
+    check("n/a" in r.stdout.split("\n\n")[0].splitlines()[1], "an old ledger must print n/a for the gate time")
 
 print("PASS")

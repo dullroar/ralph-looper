@@ -1,0 +1,16 @@
+test_s (test_subs.make.<locals>.Gen.test_s) ...
+  test_s (test_subs.make.<locals>.Gen.test_s) [bad] ... FAIL
+test_t (test_subs.make.<locals>.Gen.test_t) ... ok
+
+======================================================================
+FAIL: test_s (test_subs.make.<locals>.Gen.test_s) [bad]
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/s02c/subs/test_subs.py", line 11, in test_s
+    self.fail("boom")
+AssertionError: boom
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.000s
+
+FAILED (failures=1)

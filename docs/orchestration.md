@@ -24,6 +24,8 @@ All paths below are in the work directory `$RALPH_WORK/<repo>/<plan>/` (default 
 | `logs/gate-<step>.out` | Output of the last driver gate of the step. |
 | `logs/<step>-<time>.json`, `.json.err` | Output of the worker or script. |
 | `logs/scope-<step>.out`, `logs/secret-guard-<step>.out`, `logs/merge.err` | Scope, secret and merge failures. |
+| `evidence.jsonl` | One record for each check: the tree, the command, the result, the time and the conditions. `--evidence` reads it. |
+| `logs/check-<step>-<level>.out` | Output of the owed level of a step. `logs/checkpoint-<level>-<commit>.out` has the output of a checkpoint or of acceptance. |
 | `worktrees/<step>/` | Saved work of an unfinished step. `worktrees/_plan/` is the plan branch. |
 | `attempts/<step>`, `base/<step>` | Attempt count, and the plan commit from which the step started. |
 | `reconcile/<step>.json`, `ledger.jsonl` | Reconciliation records and usage records. |
@@ -69,7 +71,12 @@ Repeat an attempt only with a changed input, a diagnostic that the worker can ac
 | Case | Read | Action and command | Who | Retry when | Stop when |
 | --- | --- | --- | --- | --- | --- |
 | **Implementation failure** (`gate FAILED`) | `logs/gate-<step>.out`, Resume notes | Resume. The worker continues in the same worktree. After one failure, the driver uses `fallback` and the standard tier. | Orchestrator | The log names a defect inside `touches`. | The step is `blocked` (`max_attempts`, default 3), or the cause is outside the step. |
-| **Unchanged repeat** (same failure again) | Two gate logs, the diff of the step branch | `--pause`. Compare. Then amend the plan or add information to the step on the plan branch. | Orchestrator | An input changed. | Nothing changed. Do not buy a third equal attempt. |
+| **Unchanged repeat** (`NEEDS ORCHESTRATOR`, reason `unchanged-repeat`) | Two gate logs, the diff of the step branch | The driver stopped the step. See [NEEDS ORCHESTRATOR](#needs-orchestrator). | Orchestrator | An input changed. | Nothing changed. Do not buy a third equal attempt. |
+| **Failed owed check** (`result: <step> ... stage escalation`) | `logs/check-<step>-<level>.out`, the `owed` lines of `lib/levels.py` | The step changed a sensitive path, so the driver ran a broader level before the merge, and it failed. Fix the cause in the step worktree, or amend the plan. The attempt is counted. Resume. | Orchestrator | The log names a defect that the step caused. | The level fails for a cause outside the step. Do not lower the level: that is an owner decision. |
+| **Failed checkpoint** (exit 13, `CHECKPOINT FAILED`) | The line with `first failing merge`, `logs/checkpoint-regression-<commit>.out` | No worker starts and no attempt counts. Read the failing merge. Add a repair step on the plan branch, or revert that merge. Resume. The driver checks again before it starts any step. See the [example](#after-a-checkpoint-fails). | Orchestrator | The repair step is committed. | The failure is old or does not come from the plan. Ask the owner. |
+| **Failed acceptance** (exit 13, `ACCEPTANCE FAILED`) | `logs/checkpoint-full-<commit>.out` | All steps are done, but the full level fails on the plan head. Add a repair step. Do not weaken the level. Resume. | Orchestrator | The repair step is committed. | The test is wrong: the owner decides. |
+| **Stale evidence** (`--evidence` prints `stale` or `missing`) | `--evidence` output, `evidence.jsonl` | The plan head, the command or the declaration changed after the record. Run `--check regression` or `--check full` on the plan head. A pass writes a new record. | Orchestrator | The head changed. | The check fails: handle it as a failed checkpoint. |
+| **Owed contract check** (acceptance names a contract and a consumer) | `python3 lib/contracts.py status REPO PLAN WORK` | A step changed a path that other repositories use. Ask the operator to run `python3 lib/contracts.py run REPO PLAN WORK` with `REPOS_ROOT`. See [fan-out](fanout.md#contract-checks). | Operator | The consumer is under `REPOS_ROOT`. | The consumer has no check for the contract. The owner decides. |
 | **Gate timeout** (`gate timeout`) | Gate log, host load | Run the gate alone in the step worktree and measure it. Change `gate_timeout_minutes` in `loop.yaml` on the plan branch, or lower the load. Resume. | Orchestrator | The gate passes alone, or the cause of the load is gone. | The gate hangs alone. That is a defect: treat it as an implementation failure. |
 | **Scope rejection** (`changed files outside touches`) | `logs/scope-<step>.out` | If the file is necessary, amend `touches` on the plan branch. Reconcile with `--verify-only`. If not, remove the change in the step worktree, commit and resume. | Orchestrator | `touches` changed or the change is gone. | The file belongs to another step or to a protected expectation. |
 | **Stale retained worktree** (`AMENDED STEP`) | `--reconcile-status <step>` | Finish the dependencies. Review the plan head. Reconcile. Do not delete the worktree. `HELD STEP`: correct the dependency or status first. | Orchestrator | Reconciliation succeeded. | Reconciliation is `REFUSED`. Do what the message says. |
@@ -77,7 +84,21 @@ Repeat an attempt only with a changed input, a diagnostic that the worker can ac
 | **Operator wait** (exit 12, `waiting for operator`) | The step file, `logs/gate-<step>.out` | Do the action in the step file. Commit its record where the gate reads it. Resume. No attempt is counted. | Operator | The action is done. | The action needs an owner decision. |
 | **Usage limit** (exit 75, or the driver sleeps) | `driver.out` | With `--on-limit handoff`, resume with another `--agent`. With `wait` (default), the driver sleeps and continues. No attempt is counted. A step with `agent:` ignores `--agent`. | Orchestrator | Budget is available. | No approved executor has budget. Ask the owner. |
 
-Exit 11 also means a [preflight failure](#automatic-target-preflight). Exit 10 means a pause, a stop, the iteration budget or the cost cap.
+Exit 11 also means a [preflight failure](#automatic-target-preflight). Exit 10 means a pause, a stop, the iteration budget or the cost cap. Exit 13 means that a checkpoint, acceptance or `--check` failed.
+
+### NEEDS ORCHESTRATOR
+
+After a failed attempt, the driver decides if one more attempt can help. If not, it blocks the step at once. It records the disposition `escalated` and prints one line: `NEEDS ORCHESTRATOR: <step>: <reason>`. You do not have to compare two logs by hand. The driver does it. A worker word can stop a step. It can never pass one: the gate decides.
+
+| Reason | Meaning | The orchestrator does |
+| --- | --- | --- |
+| `worker-blocked` | The worker ended with `blocked`. | Read Resume notes. Supply the missing input or path in a plan commit, or ask the owner. Then [open the step](#a-blocked-step). |
+| `no-progress` | The worker ended with `partial` and the tree did not change. | Split the step, or add the missing information to the step file on the plan branch. Then open the step. |
+| `timeout-no-progress` | The worker timed out and the tree did not change. | Measure the worker. Split the step or set `step_timeout_minutes` from the measured times. Then open the step. |
+| `unchanged-repeat` | The tree equals the tree of the last failed attempt. | Read both gate logs. Change an input: the step text, `touches` or a dependency. Do not buy a third equal attempt. |
+| `script-unchanged` | A `script` step failed again and the plan commit did not change. | Correct the `run` command, the gate or the input on the plan branch. A model does not replace a script. |
+
+In the record of 2026-12-14, a retry after "the worker finished and the gate failed" merged 17 of 19 times. A retry after `blocked` or `partial` merged 0 of 18 times. So the driver keeps the first retry and stops the second kind.
 
 ### Prefer a check of saved work to a new worker
 
@@ -144,7 +165,7 @@ touches:
 
 ## After launch: the orchestrator finds a defect
 
-The example uses [the parallel plan](examples/parallel-plan/plan.md) and adds a closing step. The owner requires the route `web.help` in the final registry. No step supplies it. All steps are `script` steps, so the example needs no model. `../parallel-demo` and its runtime directory must not exist.
+The example uses [the parallel plan](examples/parallel-plan/plan.md) and adds a closing step. The owner requires the route `web.help` in the final registry. No step supplies it. All steps are `script` steps, so the example needs no model. The scratch clone has no `test-levels.toml`, so the driver runs it as a target without levels (no checkpoint, no acceptance). `../parallel-demo` and its runtime directory must not exist.
 
 <!-- run: env -->
 ```bash
@@ -160,6 +181,7 @@ plan_wt="$work/worktrees/_plan"
 ```bash
 git clone -q . "$demo"
 git -C "$demo" mv docs/examples/parallel-plan plans/parallel-plan
+git -C "$demo" rm -q test-levels.toml
 cat > "$demo/plans/parallel-plan/steps/04-close.md" <<'EOF'
 ---
 id: 04-close
@@ -194,7 +216,7 @@ python3 -I lib/pick_step.py explain "$demo/plans/parallel-plan" --max 2
 
 ### 2. Launch
 
-The iteration budget of 3 stops the run after the first try of the closing step. This prevents an unchanged repeat.
+A `script` step that fails gives the same result again until the plan changes. So the driver does not repeat it: it blocks the step at once and prints `NEEDS ORCHESTRATOR`. The iteration budget of 3 stops the run after that batch.
 
 <!-- run: launch exit=10 -->
 ```bash
@@ -207,6 +229,7 @@ batch 1: 01-api 02-web
 batch 2: 03-verify
 batch 3: 04-close
 result: 04-close gate FAILED (gate exit 1, worker exit 0, attempt 1/3
+NEEDS ORCHESTRATOR: 04-close: script-unchanged
 iteration budget reached
 ```
 
@@ -232,7 +255,7 @@ The build succeeds, but the route is not there (count `0`). The defect is in the
 
 ### 4. Append a narrow repair
 
-Add one step. Make it a dependency of the closing step. Commit on the plan branch while no driver runs. Put the reason in the commit message.
+Add one step. Make it a dependency of the closing step. The driver blocked the closing step, so the same commit opens it again (`status: pending`, see [a blocked step](#a-blocked-step)). Commit on the plan branch while no driver runs. Put the reason in the commit message.
 
 <!-- run: amend -->
 ```bash
@@ -257,7 +280,7 @@ evidence: ""
 
 Finding: the closing gate printed `0` for `web.help`. Add the route to the source of `web`.
 EOF
-sed -i 's/^depends_on: \[03-verify\]$/depends_on: [03-verify, 03b-help]/' "$plan_wt/plans/parallel-plan/steps/04-close.md"
+sed -i -e 's/^depends_on: \[03-verify\]$/depends_on: [03-verify, 03b-help]/' -e 's/^status: blocked$/status: pending/' "$plan_wt/plans/parallel-plan/steps/04-close.md"
 git -C "$plan_wt" add plans/parallel-plan/steps
 git -C "$plan_wt" commit -q -m "plan(parallel-plan): add 03b-help before 04-close" -m "Reason: the closing gate found no web.help route. The closing gate does not change."
 git -C "$plan_wt" log -1 --format='amendment commit: %H'
@@ -345,6 +368,121 @@ ALL STEPS DONE
 
 Delete `../parallel-demo` and `$RALPH_WORK/parallel-demo` when you finish.
 
+## After a checkpoint fails
+
+The target declares a regression level and `regression_every: 2` in `loop.yaml`. The step `02-b` passes its own gate and breaks the plan head. The checkpoint after the second merge finds it. All steps are `script` steps, so the example needs no model. `../ckpt-demo` and its runtime directory must not exist.
+
+<!-- run: ckpt-setup -->
+```bash
+ck=../ckpt-demo
+mkdir -p "$ck/plans/ckpt/steps"
+git -C "$ck" init -q -b main
+cat > "$ck/test-levels.toml" <<'EOF'
+schema_version = 1
+
+[levels.regression]
+commands = ["test ! -e broken.flag"]
+timeout_minutes = 1
+
+[levels.full]
+commands = ["test ! -e broken.flag"]
+timeout_minutes = 1
+EOF
+echo "# goal" > "$ck/plans/ckpt/goal.md"
+printf -- '---\ngist: "Read me when: you run the checkpoint example"\n---\n# plan\n' > "$ck/plans/ckpt/plan.md"
+printf 'regression_every: 2\ngate_shell: bash\n' > "$ck/plans/ckpt/loop.yaml"
+step() {  # id, depends_on, touches, run, gate
+  printf -- '---\nid: %s\nstatus: pending\ndepends_on: [%s]\ntouches:\n%s\nlane: none\nagent: script\nrun: %s\ngate: %s\nclaimed_by: ""\nclaimed_at: ""\nevidence: ""\n---\n\n# %s\n' \
+    "$1" "$2" "$3" "$4" "$5" "$1" > "$ck/plans/ckpt/steps/$1.md"
+}
+step 01-a "" "  - a.txt" "echo a > a.txt" "test -f a.txt"
+step 02-b "01-a" "  - b.txt
+  - broken.flag" "echo b > b.txt && touch broken.flag" "test -f b.txt"
+step 03-c "02-b" "  - c.txt" "echo c > c.txt" "test -f c.txt"
+git -C "$ck" add -A
+git -C "$ck" commit -q -m "scratch: checkpoint example"
+```
+
+### 1. Launch: the checkpoint fails
+
+The gate of `02-b` passes, because it proves only `b.txt`. The checkpoint runs the regression level on the plan head and finds `broken.flag`. The driver runs the level on each merge since the last fresh record. It names the first merge that fails. It starts no worker and counts no attempt.
+
+<!-- run: ckpt-launch exit=13 -->
+```bash
+./ralph-looper --repo ../ckpt-demo --plan ckpt --jobs 1
+```
+
+<!-- expect: ckpt-launch -->
+```text
+batch 1: 01-a
+batch 2: 02-b
+CHECKPOINT FAILED: regression at
+first failing merge: 02-b
+CHECKPOINT: no worker started
+```
+
+### 2. Add a repair step
+
+Read the log of the checkpoint and the evidence. Then add a narrow step on the plan branch while no driver runs. The step removes the flag. It is a dependency of `03-c`. The level does not change.
+
+<!-- run: ckpt-repair -->
+```bash
+ck=../ckpt-demo
+work="$RALPH_WORK/ckpt-demo/ckpt"
+plan_wt="$work/worktrees/_plan"
+ls "$work"/logs/checkpoint-regression-*.out
+cat > "$plan_wt/plans/ckpt/steps/02b-fix.md" <<'EOF'
+---
+id: 02b-fix
+status: pending
+depends_on: [02-b]
+touches:
+  - broken.flag
+lane: none
+agent: script
+run: rm broken.flag
+gate: test ! -e broken.flag
+claimed_by: ""
+claimed_at: ""
+evidence: ""
+---
+
+# Remove the flag that 02-b left
+
+Finding: the regression checkpoint failed at 02-b. The step removes `broken.flag`.
+EOF
+sed -i 's/^depends_on: \[02-b\]$/depends_on: [02-b, 02b-fix]/' "$plan_wt/plans/ckpt/steps/03-c.md"
+git -C "$plan_wt" add plans/ckpt/steps
+git -C "$plan_wt" commit -q -m "plan(ckpt): add 02b-fix before 03-c" -m "Reason: the regression checkpoint failed at 02-b. The level does not change."
+git -C "$plan_wt" log -1 --format='repair commit: %H'
+```
+
+<!-- expect: ckpt-repair -->
+```text
+logs/checkpoint-regression-
+repair commit:
+```
+
+### 3. Resume: the run finishes with acceptance
+
+The repair is a plan change and no step merged since the failure, so the driver lets it run first. The checkpoint runs again after the next merge and passes. After all steps are done, the driver runs the full level on the plan head and prints `ACCEPTED`.
+
+<!-- run: ckpt-finish -->
+```bash
+./ralph-looper --repo ../ckpt-demo --plan ckpt --jobs 1
+```
+
+<!-- expect: ckpt-finish -->
+```text
+result: 02b-fix done
+CHECKPOINT PASSED: regression at
+result: 03-c done
+ALL STEPS DONE
+ACCEPTED: full at
+```
+
+Delete `../ckpt-demo` and `$RALPH_WORK/ckpt-demo` when you finish.
+
 ## Unattended: one step waits, other work continues
 
 An operator step does not stop disjoint work. `../wait-demo` and its runtime directory must not exist.
@@ -353,6 +491,7 @@ An operator step does not stop disjoint work. `../wait-demo` and its runtime dir
 ```bash
 git clone -q . ../wait-demo
 git -C ../wait-demo mv docs/examples/parallel-plan plans/parallel-plan
+git -C ../wait-demo rm -q test-levels.toml
 cat > ../wait-demo/plans/parallel-plan/steps/00a-approve.md <<'EOF'
 ---
 id: 00a-approve

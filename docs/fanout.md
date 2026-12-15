@@ -127,6 +127,8 @@ Read only. The tool uses Git plumbing only (`git rev-parse`, `git cat-file`, `gi
 
 The tool prints a total line. It exits nonzero if one target fails.
 
+A child whose base commit has a `test-levels.toml` needs more. `verify` requires a fresh acceptance record of the full level for the final commit of the child. It reads the record in the runtime directory of the child. `verify` also fails while a contract check is owed for that commit (see [Contract checks](#contract-checks)). A child whose base has no declaration verifies as before.
+
 ### published
 
 The tool runs `git fetch origin` in each target. This is the only change: it updates remote-tracking refs. Then the tool checks that the final commit (the seed commit for `run=no`) is an ancestor of `origin/<base>`. It exits nonzero if one is not.
@@ -158,6 +160,19 @@ python3 lib/fanout.py followup --plan-dir DIR --wave NAME --repo REPO --commit S
 - Each follow-up is exactly one commit. Its parent is the final commit of the run or the previous follow-up. Record each commit one at a time.
 - A follow-up may not change `plans/<child_plan>/`. The gates, the steps and the evidence stay as the run left them.
 - `verify` checks the child steps at the recorded final commit and accepts the last follow-up as the branch head. It prints every follow-up with its reason.
+
+## Contract checks
+
+A producer declares a `[[contract]]` rule in its `test-levels.toml` for paths that other repositories use (see [test levels](test-levels.md)). `lib/contracts.py` holds the owed and discharged checks. The operator runs it. It never pushes and never changes a checkout. It needs `REPOS_ROOT` and `RALPH_WORK`.
+
+1. Before the merge, `python3 lib/checkpoint.py contract REPO PLAN WORK HEAD --base BASE` runs the `check` of each rule that the change matches. On a pass, it writes one owed record for each consumer. On a failure, it exits 13 and writes no record.
+2. Acceptance fails while a record is owed for the plan head. The message names the contract, the consumer and the command to run.
+3. `python3 lib/contracts.py run REPO PLAN WORK` discharges the records. For each consumer under `REPOS_ROOT`, it makes a scratch worktree of the default branch (`origin/HEAD`, `main` or `master`). Dirt in the checkout of the consumer is not seen. It sets `CONTRACT_PRODUCER` to a scratch worktree of the producer candidate. Then it runs the check that the consumer declares for the contract name.
+4. `python3 lib/contracts.py status REPO PLAN WORK` lists the owed and the discharged records.
+
+A consumer declares its check in its own `test-levels.toml`: a `[[contract]]` rule with the same `name`. Its `check` is the consumer check. A record stays owed if the consumer is not under `REPOS_ROOT`, has no rule with that name, or the check fails. A passing discharge covers each owed record whose commit is an ancestor of the candidate. A later change to the same paths is owed again.
+
+Exit codes of `contracts.py`: 0 nothing is owed, 13 a record is still owed, 2 bad input.
 
 ## Normal procedure
 

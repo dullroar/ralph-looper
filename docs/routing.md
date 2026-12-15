@@ -12,6 +12,7 @@ All keys are optional. Old plans work without changes.
 | `fallback` | an agent name | After one failed attempt with `agent`, the driver uses this agent. The driver also uses it when the `agent` command is not available. |
 | `run` | a shell command | Only for `agent: script`. The driver runs it in the step worktree, with the step timeout. |
 | `tier` | `standard`, `light` | The model tier. After a failed attempt, the driver uses `standard`. |
+| `test_level` | `regression`, `full` | A level that the step owes before the merge. It is a protected key: the driver reads it from the plan commit. See [test levels](test-levels.md). |
 
 ## Executor choice
 
@@ -43,10 +44,21 @@ Never put a local path in a tracked file. Set these values in the environment.
 
 ## Checks that the driver does itself
 
-1. **Gate from the plan branch.** The driver reads `gate`, `touches`, `agent`, `fallback` and `run` from the step file at the plan commit from which the step worktree started. It never reads them from the step worktree after the agent ran.
-2. **Front matter integrity.** After the agent ran, the driver compares these five keys in the step worktree with the plan-branch values. If one changed, the attempt fails with `result: <step> changed its own gate or scope`.
-3. **Gate.** The driver runs the gate in the step worktree.
+1. **Gate from the plan branch.** The driver reads `gate`, `touches`, `agent`, `fallback`, `run` and `test_level` from the step file at the plan commit from which the step worktree started. It never reads them from the step worktree after the agent ran. It reads `test-levels.toml` from the same commit.
+2. **Front matter integrity.** After the agent ran, the driver compares these six protected keys in the step worktree with the plan-branch values. If one changed, the attempt fails with `result: <step> changed its own gate or scope`.
+3. **Gate.** The driver runs the gate in the step worktree. It writes one evidence record for each gate.
 4. **Touches enforcement.** The driver lists all changed paths: commits since the start commit, staged and unstaged changes, and untracked files. Each path must match a `touches` entry (the glob rules of `scripts/check_plan.py`), or be the step file, or be a generated index file (`memory/AGENTS.md`, `plans/AGENTS.md`, `scripts/AGENTS.md`). Otherwise the attempt fails, and the driver lists the paths. The driver stages only the allowed paths. It does not use `git add -A` without paths.
+5. **Owed level.** After the gate and the scope check, a step that owes the regression or full level runs it before the merge. An `escalate` rule, `test_level` or a change of the declaration makes the level owed. A failure fails the attempt at the stage `escalation`. The log is `logs/check-<step>-<level>.out`. A level with `exclusive = true` runs under one lock for the host.
+6. **Secret guard and merge.** The secret guard runs on the commits and the staged files. Then the driver merges the step into the plan branch.
+
+After a batch, with no worker running, the driver runs two more checks. See [test levels](test-levels.md):
+
+- **Checkpoint.** After `regression_every` merged steps (key of `loop.yaml`), or after a step that ran its owed level beside batch peers, the driver runs the regression level on the plan head. A failure prints `CHECKPOINT FAILED`, names the first failing merge, starts no worker, counts no attempt and exits 13.
+- **Acceptance.** When all steps are done, the driver runs the full level on the plan head, unless a fresh record exists. A pass prints `ACCEPTED`. A failure prints `ACCEPTANCE FAILED` and exits 13. A target without `test-levels.toml` prints one notice and runs as before.
+
+`ralph-looper --evidence` reads the evidence of the plan head and starts no worker. `ralph-looper --check regression|full` runs a level on the plan head now and exits 0 or 13.
+
+After a failed attempt, the driver also decides if a retry can help. If not, it blocks the step and prints `NEEDS ORCHESTRATOR` (see the [orchestrator guide](orchestration.md#needs-orchestrator)).
 
 Before a dispatch, the driver also runs the committed plan checker of the target, and it does not start a retained step with a changed contract. See the [orchestrator guide](orchestration.md).
 
@@ -63,7 +75,20 @@ script-step
 local-agent
 gate-from-plan-branch
 touches-enforced
+early-stop
+evidence-records
+test-levels
+checkpoints
+exclusive-checks
 ```
+
+| Word | Feature |
+| --- | --- |
+| `early-stop` | The driver stops a retry that cannot help and prints `NEEDS ORCHESTRATOR`. |
+| `evidence-records` | Each check writes a record to `evidence.jsonl`. `--evidence` reads it. |
+| `test-levels` | `test-levels.toml`, the owed level and `test_level`. |
+| `checkpoints` | Regression checkpoints, acceptance, `--check` and exit 13. |
+| `exclusive-checks` | One host lock for exclusive levels. |
 
 Later plans check these words before they start.
 
@@ -76,6 +101,7 @@ Later plans check these words before they start.
 | 10 | Stopped early (pause, stop, iteration budget or cost cap). |
 | 11 | Blocked, or no step can run. Also an amended or held step, or a failed preflight. |
 | 12 | Waiting for operator. |
+| 13 | A checkpoint, acceptance or `--check` failed. No worker started. |
 | 75 | Usage limit (handoff). |
 
 ## Routing policy for plan authors

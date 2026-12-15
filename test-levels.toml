@@ -1,0 +1,60 @@
+schema_version = 1
+
+# Regression: the default runner group. Hosted CI runs it in the job runner-mixed.
+[levels.regression]
+commands = ["python3 scripts/run_runner_tests.py default"]
+timeout_minutes = 30
+
+# Full: the commands of the jobs controls, check, runner-python and runner-mixed
+# of .github/workflows/context.yml. The shell suites start drivers and are
+# sensitive to load, so this level is exclusive.
+[levels.full]
+commands = [
+  "python3 scripts/check_context.py",
+  "python3 scripts/secret_guard.py --tracked",
+  "python3 scripts/plan_preflight.py --all",
+  "command -v pwsh",
+  "python3 scripts/run_runner_tests.py long-run",
+  "RUNBOOK_DRIVER=pwsh python3 tests/test_runbook.py Runbook.test_review_repair_replay",
+  "python3 scripts/run_runner_tests.py resume",
+  "bash tests/run.sh",
+  "command -v pwsh && bash tests/run-pwsh.sh",
+  "python3 scripts/run_runner_tests.py default",
+]
+timeout_minutes = 120
+exclusive = true
+ci_workflow = ".github/workflows/context.yml"
+ci_only = ["python3 scripts/secret_guard.py --range"]
+
+[[escalate]]
+reason = "the shell suites test the drivers and the agent command lines"
+paths = ["ralph-looper", "ralph-looper.ps1", "lib/agents.sh"]
+level = "full"
+
+[[escalate]]
+reason = "security controls and their hooks"
+paths = ["scripts/secret_guard.py", "scripts/install_hooks.sh"]
+level = "full"
+
+[[escalate]]
+reason = "test discovery decides which tests run"
+paths = ["scripts/run_runner_tests.py", "tests/test_runner_inventory.py"]
+level = "full"
+compare_ids = true
+
+[[escalate]]
+reason = "shared fixtures and the fake agent serve many tests"
+paths = ["tests/fixtures/**", "tests/fake-agent.sh"]
+level = "full"
+compare_ids = true
+
+[[escalate]]
+reason = "test infrastructure: workflows, controls and their pins"
+paths = [".github/workflows/**", "controls.toml", "scripts/controls-requirements.txt"]
+level = "full"
+
+[[contract]]
+name = "step-front-matter"
+paths = ["lib/pick_step.py"]
+check = "python3 tests/test_explain_batch.py"
+consumers = ["repo-template", "deterministic-controls"]

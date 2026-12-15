@@ -7,6 +7,8 @@
 #        ./ralph-looper.ps1 -Capabilities   (print the supported features, one a line)
 #        ./ralph-looper.ps1 -Repo PATH -Plan NAME -Reconcile STEP -PlanHead SHA -Reason TEXT [-VerifyOnly]
 #        ./ralph-looper.ps1 -Repo PATH -Plan NAME -ReconcileStatus STEP   (read-only)
+#        ./ralph-looper.ps1 -Repo PATH -Plan NAME -Evidence   (read-only: the evidence status of the plan head)
+#        ./ralph-looper.ps1 -Repo PATH -Plan NAME -Check regression|full   (run a level on the plan head now)
 #
 # A step can name its executor in front matter: `agent:` (claude, codex, copilot, local, script,
 # operator), `fallback:` and `run:` (for script steps). See docs/routing.md. The driver reads
@@ -29,8 +31,33 @@
 # runs the gate, scope, secret and merge checks now. A failed check uses no attempt and the step stays
 # open. -ReconcileStatus shows the state, also after a conflict or an interruption.
 # Exit codes of -Reconcile: 0 done, 2 bad arguments, 3 a loop runs, 11 refused or a check failed.
+# After a failed attempt, lib/retry.py decides if a retry can help. If not, the driver blocks the step at once,
+# records the disposition `escalated` with a reason, and prints `NEEDS ORCHESTRATOR: <step>: <reason>`.
+# Each driver gate writes one evidence record (level focused) to evidence.jsonl in the work directory, and
+# the gate time to the usage ledger. The step evidence names the checked tree. See lib/evidence.py.
+# -Evidence prints the report of `lib/evidence.py status` for the plan head. It starts no worker and runs no gate.
+# test-levels.toml is read from the plan commit of the step, never from the step worktree. It is checked before a
+# dispatch (an invalid file starts no worker: exit 11; a missing file gives a notice one time for each run). After the
+# gate and the scope check, a step that owes the regression or full level runs it before the merge (lib/usage.py
+# --escalate), with the log logs/check-<step>-<level>.out and an evidence record of kind escalation. A failed
+# owed check fails the attempt at the stage `escalation`. -Reconcile -VerifyOnly runs it too.
+# Between batches, with the driver lock held and no worker running, lib/checkpoint.py decides if a regression checkpoint
+# is due: `regression_every` merged steps (loop.yaml, default 0) since the last fresh record, or a merged step that ran
+# its owed level beside batch peers. The level runs in a detached worktree of the plan head (WORK/checkpoint/tree) and
+# writes an evidence record of kind checkpoint. A failure runs the level on each merge since the last fresh record,
+# prints `CHECKPOINT FAILED: regression at <commit>; first failing merge: <step> <commit>; log: <file>`, starts no
+# worker, counts no attempt and exits 13. The next run checks again and goes on only after a pass.
+# When all steps are done and the target has test-levels.toml, the driver looks for a fresh acceptance record (kind
+# acceptance, level full, tree of the plan head). Without one it runs the full level with its test IDs. A pass prints
+# `ACCEPTED: full at <commit> tree <tree>` (exit 0). A failure prints `ACCEPTANCE FAILED` and exits 13.
+# -Check LEVEL runs a level on the plan head now (record of kind manual). Exit 0 or 13. It starts no worker.
+# A level with exclusive = true runs under exclusive.lock in the runtime root (RALPH_WORK): one holder for the host. An owed
+# exclusive level waits until the other steps of the batch have finished their work, then takes the lock (lib/checkpoint.py
+# escalate). Checkpoints, acceptance and -Check take the lock too. The evidence record has the wait, the load and the peers.
+# With more than one job, a step gate that has a command of an exclusive level stops the run before dispatch (exit 11).
+# -Check LEVEL prints the duration of each command and the load average.
 # Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked (also an amended or held step),
-#             12 waiting for operator, 75 usage limit (handoff).
+#             12 waiting for operator, 13 a checkpoint, acceptance or -Check failed, 75 usage limit (handoff).
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
@@ -42,7 +69,8 @@ param(
     [int]$MaxIterations = 1000,
     [switch]$Status, [switch]$Pause, [switch]$Resume, [switch]$Capabilities,
     [string]$Reconcile = '', [string]$PlanHead = '', [string]$Reason = '', [switch]$VerifyOnly,
-    [string]$ReconcileStatus = '',
+    [string]$ReconcileStatus = '', [switch]$Evidence, [string]$Check = '',
+    [string]$Peers = '',    # internal: the other steps of the batch, separated by commas
     [string]$Worker = '',   # internal: run one step in this process
     [string]$Checked = ''   # internal: the plan commit that passed the preflight
 )
@@ -50,9 +78,10 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if ($Capabilities) {
-    'step-agent', 'operator-step', 'script-step', 'local-agent', 'gate-from-plan-branch', 'touches-enforced' | ForEach-Object { Write-Output $_ }
+    'step-agent', 'operator-step', 'script-step', 'local-agent', 'gate-from-plan-branch', 'touches-enforced', 'early-stop', 'evidence-records', 'test-levels', 'checkpoints', 'exclusive-checks' | ForEach-Object { Write-Output $_ }
     exit 0
 }
+if ($Check -and $Check -notin 'regression', 'full') { [Console]::Error.WriteLine('ralph-looper: -Check needs regression or full'); exit 2 }
 if (-not $Plan) { Write-Error 'ralph-looper: -Plan is required'; exit 2 }
 if ($VerifyOnly -and -not $Reconcile) { [Console]::Error.WriteLine('ralph-looper: -VerifyOnly needs -Reconcile'); exit 2 }
 if ($Agent -notin 'claude', 'codex', 'copilot', 'local') { Write-Error "ralph-looper: unknown -Agent '$Agent'"; exit 2 }
@@ -60,6 +89,8 @@ if ($Agent -notin 'claude', 'codex', 'copilot', 'local') { Write-Error "ralph-lo
 $Here = Split-Path -Parent $PSCommandPath
 $Pick = Join-Path $Here 'lib/pick_step.py'
 $Usage = Join-Path $Here 'lib/usage.py'
+$Retry = Join-Path $Here 'lib/retry.py'
+$EvidencePy = Join-Path $Here 'lib/evidence.py'
 $Py = (Get-Command python -ErrorAction SilentlyContinue) ?? (Get-Command python3 -ErrorAction SilentlyContinue)
 if (-not $Py) { Write-Error 'ralph-looper: python not found on PATH'; exit 2 }
 $Py = $Py.Source
@@ -110,6 +141,11 @@ if ($Status) {
     exit 0
 }
 
+if ($Evidence) {   # read-only: no worker, no gate
+    & $Py -I $EvidencePy status $PWT $Plan $Work
+    exit $LASTEXITCODE
+}
+
 if ($ReconcileStatus) {
     & $Py -I (Join-Path $Here 'lib/resume_step.py') --inspect $RepoRoot $Plan $Work $ReconcileStatus
     exit $LASTEXITCODE
@@ -117,6 +153,7 @@ if ($ReconcileStatus) {
 
 $StepTimeoutMin = [double](Get-Cfg 'step_timeout_minutes' '45')
 $GateTimeoutMin = [double](Get-Cfg 'gate_timeout_minutes' '15')
+$RegressionEvery = Get-Cfg 'regression_every' '0'
 $MaxAttempts = [int](Get-Cfg 'max_attempts' '3')
 $MaxUsd = [double](Get-Cfg 'max_usd' '0')
 $MaxStepUsd = Get-Cfg 'max_step_usd' '6'
@@ -264,22 +301,25 @@ function Remove-StepWorktree([string]$sid) {
 # ---- attempt records. $a holds the facts of one attempt. A fact that is $null stays unknown. ----
 function New-Attempt([string]$sid, [string]$route, [int]$attempts) {
     return @{ Sid = $sid; Route = $route; Number = $attempts + 1; Id = ''; Launched = $false; Clock = [System.Diagnostics.Stopwatch]::StartNew()
-        WorkerExit = $null; WorkerTimeout = $false; Gate = 'none'; GateExit = $null; GateTimeout = $false; ChangedKeys = ''; MergedHead = '' }
+        WorkerExit = $null; WorkerTimeout = $false; Gate = 'none'; GateExit = $null; GateTimeout = $false; ChangedKeys = ''; MergedHead = ''
+        GateMs = $null; GateTree = ''; GateTreeAfter = ''; EvidenceNote = '' }
 }
 # Write the start record. Call it just before a worker starts.
 function Write-Start([hashtable]$a) {
     $a.Launched = $true
     $a.Id = "$(& $Py -I $Usage --record start --ledger $Ledger --step $a.Sid --route $a.Route --attempt $a.Number 2>$null)".Trim()
 }
-function Write-Outcome([hashtable]$a, [string]$stage, [string]$disposition) {
+function Write-Outcome([hashtable]$a, [string]$stage, [string]$disposition, [string]$reason = '') {
     $list = @('--record', 'outcome', '--ledger', $Ledger, '--step', $a.Sid, '--route', $a.Route, '--attempt', $a.Number,
         '--launched', "$($a.Launched)".ToLowerInvariant(), '--stage', $stage, '--disposition', $disposition, '--gate', $a.Gate,
         '--elapsed', [int][Math]::Floor($a.Clock.Elapsed.TotalSeconds))
     if ($a.Id) { $list += @('--attempt-id', $a.Id) }
     if ($null -ne $a.WorkerExit) { $list += @('--worker-exit', $a.WorkerExit, '--worker-timeout', "$($a.WorkerTimeout)".ToLowerInvariant()) }
     if ($null -ne $a.GateExit) { $list += @('--gate-exit', $a.GateExit, '--gate-timeout', "$($a.GateTimeout)".ToLowerInvariant()) }
+    if ($null -ne $a.GateMs) { $list += @('--gate-ms', $a.GateMs) }
     if ($a.ChangedKeys) { $list += @('--changed-keys', $a.ChangedKeys) }
     if ($a.MergedHead) { $list += @('--merged-head', $a.MergedHead) }
+    if ($reason) { $list += @('--reason', $reason) }
     & $Py -I $Usage @list *> $null
 }
 # Run the gate in $cwd. Sets Gate, GateExit and GateTimeout. Returns $true if it passed.
@@ -287,7 +327,11 @@ function Test-Gate([hashtable]$a, [string]$gate, [string]$cwd) {
     $a.Gate = 'fail'
     if (-not $gate) { return $false }
     $log = Join-Path $Work "logs/gate-$($a.Sid).out"
+    $a.GateTree = "$(& $Py -I $EvidencePy tree $cwd 2>$null)".Trim()   # the tree that the gate checks
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $a.GateExit = Invoke-Shell $gate $cwd $log $GateTimeoutMin
+    $a.GateMs = [int64][Math]::Floor($clock.Elapsed.TotalMilliseconds)
+    $a.GateTreeAfter = "$(& $Py -I $EvidencePy tree $cwd 2>$null)".Trim()
     $a.GateTimeout = $script:TimedOut
     # As the bash driver does, keep all gate output in the log that the failure message names.
     [System.IO.File]::AppendAllText($log, [System.IO.File]::ReadAllText("$log.err"))
@@ -296,6 +340,42 @@ function Test-Gate([hashtable]$a, [string]$gate, [string]$cwd) {
     $a.Gate = 'pass'
     return $true
 }
+# Write the evidence record of the gate that just ran (lib/usage.py). Sets EvidenceNote: empty if the record is exact.
+function Write-GateEvidence([hashtable]$a, [string]$result, [string]$gate, [string]$cwd, [string]$startRev, [string]$rel, [string]$committedTree = '') {
+    $a.EvidenceNote = ''
+    if (-not $a.GateTree) { return }   # the gate did not run
+    $peerList = @($Peers -split ',' | Where-Object { $_ -and $_ -ne $a.Sid }) -join ','
+    $list = @('--record-evidence', '--record-gate', $result, '--work', $Work, '--plan', $Plan, '--step', $a.Sid, '--route', $a.Route,
+        '--attempt', $a.Number, '--tree', $a.GateTree, '--gate-text', $gate, '--cwd', $cwd, '--spec-commit', $startRev, '--step-file', $rel)
+    # An empty value is left out: older PowerShell 7 builds drop an empty argument.
+    if ($a.GateTreeAfter) { $list += @('--tree-after', $a.GateTreeAfter) }
+    if ($peerList) { $list += @('--peers', $peerList) }
+    if ($committedTree) { $list += @('--committed-tree', $committedTree) }
+    if ($a.Id) { $list += @('--attempt-id', $a.Id) }
+    if ($null -ne $a.GateExit) { $list += @('--gate-exit', $a.GateExit, '--gate-timeout', "$($a.GateTimeout)".ToLowerInvariant()) }
+    if ($null -ne $a.GateMs) { $list += @('--gate-ms', $a.GateMs) }
+    $out = "$(& $Py -I $Usage @list 2>> (Join-Path $Work 'logs/evidence.err'))".Trim()
+    if ($out -like 'inexact*') { $a.EvidenceNote = $out.Substring(7).Trim() }
+}
+# After the gate and the scope check: run the level that the step owes (lib/usage.py --escalate). Returns a hashtable
+# with Ok (exit 0: nothing owed or the level passed) and Message (the one line that the tool prints).
+function Invoke-Escalation([hashtable]$a, [string]$cwd, [string]$startRev, [string]$rel, [string]$testLevel) {
+    $peerList = @($Peers -split ',' | Where-Object { $_ -and $_ -ne $a.Sid }) -join ','
+    $list = @('--repo', $RepoRoot, '--commit', $startRev, '--work', $Work, '--plan', $Plan, '--step', $a.Sid, '--route', $a.Route,
+        '--attempt', $a.Number, '--cwd', $cwd, '--step-file', $rel, '--shell', $(if ($GateShell -eq 'bash') { 'bash' } else { 'pwsh' }),
+        '--default-timeout', $GateTimeoutMin.ToString([cultureinfo]::InvariantCulture))
+    # An empty value is left out: older PowerShell 7 builds drop an empty argument.
+    if ($peerList) { $list += @('--peers', $peerList) }
+    if ($a.Id) { $list += @('--attempt-id', $a.Id) }
+    if ($testLevel) { $list += @('--test-level', $testLevel) }
+    # lib/checkpoint.py escalate runs lib/usage.py --escalate. An exclusive owed level waits for the batch peers, then for the host lock.
+    $msg = "$(& $Py -I (Join-Path $Here 'lib/checkpoint.py') escalate --batch-dir (Join-Path $Work 'batch') --self $a.Sid -- --escalate @list 2>> (Join-Path $Work 'logs/evidence.err'))".Trim()
+    $rc = $LASTEXITCODE
+    if ($rc -ne 0 -and -not $msg) { $msg = "escalation check FAILED (exit $rc; see logs/evidence.err)" }
+    return @{ Ok = ($rc -eq 0); Message = $msg }
+}
+function Get-GateSuffix([hashtable]$a) { if ($a.EvidenceNote) { " EVIDENCE NOT EXACT: $($a.EvidenceNote)" } else { '' } }
+
 # After Merge-Step. Record a merge only if Git shows new work on the plan branch.
 function Write-Merge([hashtable]$a, [string]$head, [string]$startRev) {
     $confirmed = $false
@@ -316,21 +396,44 @@ function Write-ScriptLedger([string]$sid, [int]$rc, [int]$secs, [string]$tier, [
     Add-Content -Path $Ledger -Value ($rec | ConvertTo-Json -Compress)
 }
 
-# Count a failed attempt. Block the step after MaxAttempts.
-function Register-Failure([string]$sid, [int]$attempts, [System.Collections.Generic.List[string]]$buf, [string]$message) {
+# Apply a saved decision "VERDICT REASON ATTEMPT" of lib/retry.py. It sets the attempt count, blocks the step
+# after a stop or after MaxAttempts, and keeps the failed attempt for the next decision. Safe to run again after a kill.
+function Complete-Failure([string]$sid, [string]$line, [System.Collections.Generic.List[string]]$buf) {
+    $verdict, $reason, $n = $line -split ' '
+    $n = [int]$n
+    Set-Content (Join-Path $Work "attempts/$sid") $n; Set-Content (Join-Path $Work "results/$sid") 'fail'
+    $why = ''
+    if ($verdict -eq 'stop') { $why = $reason } elseif ($n -ge $MaxAttempts) { $why = "after $MaxAttempts attempts" }
+    if ($why) {
+        $rel = Get-StepRel $sid
+        Invoke-Pick set (Join-Path $PWT $rel) status blocked
+        With-Lock (Join-Path $Work 'merge.lock') { git -C $PWT add -- $rel; git -C $PWT commit -q -m "plan($Plan): $sid blocked: $why" } | Out-Null
+        $buf.Add("result: $sid marked blocked")
+        if ($verdict -eq 'stop') { $buf.Add("NEEDS ORCHESTRATOR: ${sid}: $reason (see Resume notes and logs/gate-$sid.out)") }
+    }
+    & $Py -I $Retry settle $Work $sid | Out-Null
+}
+
+# Write the outcome record of a failed attempt and decide if a retry can help (lib/retry.py). The decision is saved
+# before it is applied, so a kill does not lose it. It reads the variables of Invoke-Step.
+function Register-Failure([string]$stage, [string]$message) {
     if ($VerifyOnly) {   # no worker ran: no attempt, and the step stays open
+        Write-Outcome $a $stage 'failed'
         Set-Content (Join-Path $Work "results/$sid") 'fail'
         $buf.Add("result: $message (verify only: no attempt used)")
         return
     }
-    Set-Content (Join-Path $Work "attempts/$sid") ($attempts + 1); Set-Content (Join-Path $Work "results/$sid") 'fail'
+    $ra = @('failed', $Work, $sid, '--attempt', ($attempts + 1), '--timeout', "$($a.WorkerTimeout)".ToLowerInvariant(), '--route', $exe, '--base', $startRev)
+    # An empty value is left out: older PowerShell 7 builds drop an empty argument.
+    if ($treeBefore) { $ra += @('--tree-before', $treeBefore) }
+    if ($treeAfter) { $ra += @('--tree-after', $treeAfter) }
+    if ($exe -ne 'script') { $ra += @('--output', $out) }
+    $line = "$(& $Py -I $Retry @ra 2>$null)".Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $line) { $line = "retry - $($attempts + 1)" }
+    $verdict, $reason, $number = $line -split ' '
+    if ($verdict -eq 'stop') { Write-Outcome $a $stage 'escalated' $reason } else { Write-Outcome $a $stage 'failed' }
     $buf.Add("result: $message")
-    if (($attempts + 1) -ge $MaxAttempts) {
-        $rel = Get-StepRel $sid
-        Invoke-Pick set (Join-Path $PWT $rel) status blocked
-        With-Lock (Join-Path $Work 'merge.lock') { git -C $PWT add -- $rel; git -C $PWT commit -q -m "plan($Plan): $sid blocked after $MaxAttempts attempts" }
-        $buf.Add("result: $sid marked blocked")
-    }
+    Complete-Failure $sid $line $buf
 }
 
 # ---- operator step: no agent. Run the gate in a fresh worktree. A failed gate is not an attempt. ----
@@ -351,19 +454,22 @@ function Invoke-Operator([string]$sid) {
         Invoke-Pick set $sfile status done
         Invoke-Pick set $sfile claimed_by operator
         Invoke-Pick set $sfile claimed_at (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-        Invoke-Pick set $sfile evidence "gate passed $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')) (operator step, driver-verified)"
+        $atTree = if ($a.GateTree) { " at tree $($a.GateTree.Substring(0, 12))" } else { '' }
+        Invoke-Pick set $sfile evidence "gate passed $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'))$atTree (operator step, driver-verified)"
         git -C $swt add -- $rel; git -C $swt commit -q -m "plan($Plan): $sid done (operator)"
         $head = "$(git -C $swt rev-parse HEAD)".Trim()
+        Write-GateEvidence $a 'pass' $gate $swt $startRev $rel "$(git -C $swt rev-parse 'HEAD^{tree}')".Trim()
         if (Merge-Step $sid $br) {
             Write-Merge $a $head $startRev
             Remove-StepWorktree $sid; Set-Content $res 'done'
-            "result: $sid done (operator gate passed, merged into $Branch)"
+            "result: $sid done (operator gate passed, merged into $Branch)$(Get-GateSuffix $a)"
         } else {
             Write-Outcome $a 'merge' 'failed'
             Remove-StepWorktree $sid; Set-Content $res 'wait'
             "result: $sid MERGE CONFLICT (see logs/merge.err)"
         }
     } else {
+        Write-GateEvidence $a 'fail' $gate $swt $startRev $rel
         Write-Outcome $a 'operator' 'wait'
         Remove-StepWorktree $sid; Set-Content $res 'wait'
         "waiting for operator: $sid (see plans/$Plan/steps/$sid.md)"
@@ -386,12 +492,24 @@ function Invoke-Step([string]$sid) {
         if (-not $startRev) { $startRev = "$(git -C $RepoRoot merge-base $br $Branch 2>$null)".Trim() }
     } else { $startRev = if ($Checked) { $Checked } else { (git -C $RepoRoot rev-parse $Branch).Trim() } }
     $a = New-Attempt $sid $Agent $attempts
+    $treeBefore = ''; $treeAfter = ''; $out = ''
     if (-not (Save-Spec $startRev $rel $spec)) { Write-Outcome $a 'setup' 'failed'; Set-Content $res 'fail'; "result: $sid has no step file at the plan commit $startRev"; return }
     if ($VerifyOnly) {   # reconciled work: the checks only, no worker
         $exe = 'reconcile'; $model = 'no-worker'; $rc = 'none'; $a.Route = $exe
         $sfile = Join-Path $swt $rel
         $buf.Add("verifying step $sid (reconciled work, no worker)")
         Invoke-Verify; return
+    }
+    # A decision that an earlier run saved and did not apply (a kill between the failed attempt and its end).
+    $pend = "$(& $Py -I $Retry pending $Work $sid 2>$null)".Trim()
+    if ($LASTEXITCODE -eq 0 -and $pend) {
+        if (Test-Path $swt) {
+            $buf.Add("recovering the decision of step ${sid}: $pend")
+            $pv, $pr, $pn = $pend -split ' '
+            Complete-Failure $sid $pend $buf
+            if ($pv -eq 'stop' -or [int]$pn -ge $MaxAttempts) { $buf -join "`n"; return }
+            $attempts = [int]$pn; $a.Number = $attempts + 1
+        } else { Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "retry/$sid.pending") }
     }
     $fmAgent = Get-Field $spec 'agent'; $fallback = Get-Field $spec 'fallback'
     $exe = if ($fmAgent) { $fmAgent } else { $Agent }
@@ -418,6 +536,7 @@ function Invoke-Step([string]$sid) {
     $stamp = Get-Date -Format 'yyyyMMddTHHmmss'
     $out = Join-Path $Work "logs/$sid-$stamp.json"
     $headBefore = (git -C $swt rev-parse HEAD).Trim()
+    $treeBefore = "$(& $Py -I $EvidencePy tree $swt 2>$null)".Trim()
     $t0 = Get-Date
     if ($exe -eq 'script') {
         # ---- script step: a deterministic command. No model call. ----
@@ -426,6 +545,7 @@ function Invoke-Step([string]$sid) {
         if ($runCmd) { $rc = Invoke-Shell $runCmd $swt $out $StepTimeoutMin; $a.WorkerTimeout = $script:TimedOut }
         else { Set-Content "$out.err" 'script step has no run: command'; $rc = 2 }
         $a.WorkerExit = $rc
+        $treeAfter = "$(& $Py -I $EvidencePy tree $swt 2>$null)".Trim()
         $secs = [int]((Get-Date) - $t0).TotalSeconds
         Write-ScriptLedger $sid $rc $secs $tier ($attempts + 1) $a.Id
         $buf.Add("--- usage: step=$sid agent=script ---"); $buf.Add("time: ${secs}s  exit_code: $rc"); $buf.Add('cost: usd=0 (no model)')
@@ -440,6 +560,7 @@ function Invoke-Step([string]$sid) {
             $rc = Invoke-Timed $spec2.Exe $spec2.Args $swt $(if ($spec2.Stdin) { $promptText } else { '' }) $out "$out.err" $StepTimeoutMin
         }
         $a.WorkerExit = $rc; $a.WorkerTimeout = $script:TimedOut
+        $treeAfter = "$(& $Py -I $EvidencePy tree $swt 2>$null)".Trim()
         $secs = [int]((Get-Date) - $t0).TotalSeconds
         $ublock = & $Py -I $Usage --agent $exe --out $out --ledger $Ledger --rc $rc --seconds $secs --step $sid --tier $tier --model $model --effort $effort --route $exe --attempt ($attempts + 1) --head-before $headBefore --cwd $swt --attempt-id "$($a.Id)"
         $buf.Add(($ublock -join "`n"))
@@ -455,31 +576,43 @@ function Invoke-Verify {
     $changed = @(Invoke-Pick same $spec $sfile)
     if ($LASTEXITCODE -ne 0) {
         $a.ChangedKeys = @($changed | Where-Object { $_ }) -join ','
-        Write-Outcome $a 'contract' 'failed'
-        Register-Failure $sid $attempts $buf "$sid changed its own gate or scope (keys: $(($changed | Where-Object { $_ }) -join ', '))"
+        Register-Failure 'contract' "$sid changed its own gate or scope (keys: $(($changed | Where-Object { $_ }) -join ', '))"
         $buf -join "`n"; return
     }
     $gate = Get-Field $spec 'gate'
     $gateOk = Test-Gate $a $gate $swt
-    if (-not $VerifyOnly) { & $Py -I $Usage --record-gate $a.Gate --ledger $Ledger --step $sid --route $exe --attempt ($attempts + 1) --attempt-id "$($a.Id)" *> $null }
+    if (-not $gateOk) { Write-GateEvidence $a 'fail' $gate $swt $startRev $rel }
+    if (-not $VerifyOnly) {
+        $gl = @('--record-gate', $a.Gate, '--ledger', $Ledger, '--step', $sid, '--route', $exe, '--attempt', ($attempts + 1), '--attempt-id', "$($a.Id)")
+        if ($null -ne $a.GateMs) { $gl += @('--gate-ms', $a.GateMs) }
+        & $Py -I $Usage @gl *> $null
+    }
     if (-not $gateOk) {
-        Write-Outcome $a 'gate' 'failed'
         $how = if ($a.GateTimeout) { 'timeout' } elseif ($null -ne $a.GateExit) { "exit $($a.GateExit)" } else { 'exit none' }
-        Register-Failure $sid $attempts $buf "$sid gate FAILED (gate $how, worker exit $rc, attempt $($attempts + 1)/$MaxAttempts; see logs/gate-$sid.out)"
+        Register-Failure 'gate' "$sid gate FAILED (gate $how, worker exit $rc, attempt $($attempts + 1)/$MaxAttempts; see logs/gate-$sid.out)"
         $buf -join "`n"; return
     }
     $scopeErr = Join-Path $Work "logs/scope-$sid.out"
     $allowed = @(& $Py -I $Pick scope $swt $startRev $spec $rel 2> $scopeErr)
     if ($LASTEXITCODE -ne 0) {
+        Write-GateEvidence $a 'pass' $gate $swt $startRev $rel
         $bad = @(Get-Content $scopeErr | ForEach-Object { $_ -replace '^outside touches: ', '' }) -join ' '
-        Write-Outcome $a 'scope' 'failed'
-        Register-Failure $sid $attempts $buf "$sid changed files outside touches: $bad"
+        Register-Failure 'scope' "$sid changed files outside touches: $bad"
         $buf -join "`n"; return
     }
+    # The level that the step owes (the declaration of the plan commit, never the step copy). See lib/levels.py.
+    $esc = Invoke-Escalation $a $swt $startRev $rel (Get-Field $spec 'test_level')
+    if (-not $esc.Ok) {
+        Write-GateEvidence $a 'pass' $gate $swt $startRev $rel
+        Register-Failure 'escalation' "$sid $($esc.Message)"
+        $buf -join "`n"; return
+    }
+    if ($esc.Message) { $buf.Add("$sid $($esc.Message)") }
     Invoke-Pick set $sfile status done
     Invoke-Pick set $sfile claimed_by "$exe $(if ($model) { $model } else { 'cli-default' })"
     Invoke-Pick set $sfile claimed_at (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    Invoke-Pick set $sfile evidence "gate passed $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')) (driver-verified)"
+    $atTree = if ($a.GateTree) { " at tree $($a.GateTree.Substring(0, 12))" } else { '' }
+    Invoke-Pick set $sfile evidence "gate passed $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'))$atTree (driver-verified)"
     $env:GIT_LITERAL_PATHSPECS = '1'
     git -C $swt add -A -- $rel @($allowed | Where-Object { $_ })
     Remove-Item Env:GIT_LITERAL_PATHSPECS
@@ -494,18 +627,20 @@ function Invoke-Verify {
     $guardRc = $LASTEXITCODE
     if ($guardRc -eq 0) { & $Py -I $guard --root $swt --range "$startRev..HEAD" *>> $guardOut; $guardRc = $LASTEXITCODE }
     if ($guardRc -ne 0) {
+        Write-GateEvidence $a 'pass' $gate $swt $startRev $rel
         git -C $swt reset -q --hard $startRev; git -C $swt clean -qfd
-        Write-Outcome $a 'secret-guard' 'failed'
-        Register-Failure $sid $attempts $buf "$sid secret guard FAILED (see logs/secret-guard-$sid.out)"
+        Register-Failure 'secret-guard' "$sid secret guard FAILED (see logs/secret-guard-$sid.out)"
         $buf -join "`n"; return
     }
     git -C $swt commit -q -m "plan($Plan): $sid done"
     $head = "$(git -C $swt rev-parse HEAD)".Trim()
+    Write-GateEvidence $a 'pass' $gate $swt $startRev $rel "$(git -C $swt rev-parse 'HEAD^{tree}')".Trim()
     if (Merge-Step $sid $br) {
         Write-Merge $a $head $startRev
         Remove-StepWorktree $sid
         Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "attempts/$sid")
-        Set-Content $res 'done'; $buf.Add("result: $sid done (gate passed, merged into $Branch)")
+        & $Py -I $Retry forget $Work $sid | Out-Null
+        Set-Content $res 'done'; $buf.Add("result: $sid done (gate passed, merged into $Branch)$(Get-GateSuffix $a)")
     } else {
         Write-Outcome $a 'merge' 'failed'
         if (-not $VerifyOnly) { Set-Content (Join-Path $Work "attempts/$sid") ($attempts + 1) }
@@ -515,11 +650,36 @@ function Invoke-Verify {
     $buf -join "`n"
 }
 
-if ($Worker) { Invoke-Step $Worker; exit 0 }
+if ($Worker) {
+    try { Invoke-Step $Worker } finally {   # the marker tells the exclusive checks of the batch peers that this step ended
+        $batchDir = Join-Path $Work 'batch'
+        New-Item -ItemType Directory -Force $batchDir | Out-Null
+        Set-Content -Path (Join-Path $batchDir "$Worker.done") -Value ''
+    }
+    exit 0
+}
 
 # ---- single instance: the lock handle is not inherited by child processes ----
 $LockHandle = Lock-File (Join-Path $Work '.lock') 0
 if (-not $LockHandle) { [Console]::Error.WriteLine("ralph-looper: another loop runs for $RepoName/$Plan (lock held)."); exit 3 }
+
+# Invoke-Checkpoint MODE [ARGS...] : lib/checkpoint.py for the plan commit in $checkedRev. Output goes to the log and the
+# console. Exit 0 = nothing due or passed, 13 = failed, other = error. The lock handle is not inherited.
+function Invoke-Checkpoint([string]$mode, [string[]]$more = @()) {
+    $lines = @(& $Py -I (Join-Path $Here 'lib/checkpoint.py') $mode $RepoRoot $Plan $Work $checkedRev '--shell' 'pwsh' `
+        '--default-timeout' $GateTimeoutMin.ToString([cultureinfo]::InvariantCulture) @more)
+    $code = $LASTEXITCODE
+    if ($lines.Count -gt 0) { Say-Block ($lines -join "`n") }
+    return $code
+}
+
+if ($Check) {   # run a level on the plan head now: no worker, no attempt
+    $checkedRev = "$(git -C $RepoRoot rev-parse "refs/heads/$Branch")".Trim()
+    $code = Invoke-Checkpoint 'check' @('--level', $Check)
+    if ($code -ne 0 -and $code -ne 13) { $code = 11 }
+    $LockHandle.Dispose()
+    exit $code
+}
 
 # ---- reconcile one step with a committed amendment (the driver lock is held) ----
 if ($Reconcile) {
@@ -541,6 +701,7 @@ if ($Reconcile) {
 Say "start: repo=$RepoName plan=$Plan agent=$Agent jobs=$Jobs work=$Work"
 $iter = 0; $stall = 0; $result = 0
 $skip = @(); $waitingOps = @()   # steps not to start again in this run: operator steps that wait, agents not available
+$levelsSaid = $false
 $notes = @(); $amended = @(); $said = @()   # retained steps that must not start (checked again in each batch)
 $session = "$PID-$([DateTime]::UtcNow.Ticks)"   # a new process checks the plan again
 while ($true) {
@@ -555,6 +716,27 @@ while ($true) {
     $preflightRc = $LASTEXITCODE
     if ($report.Count -gt 0) { Say-Block ($report -join "`n") }
     if ($preflightRc -ne 0) { Say "PREFLIGHT FAILED: no worker started. Correct the plan or the checker on $Branch, then run again."; $result = 11; break }
+    # The level declaration of the plan commit is checked before any dispatch. A missing file is a notice, one time for each run.
+    $levelsOut = @(& $Py -I $Usage --levels-preflight --repo $RepoRoot --commit $checkedRev)
+    $levelsRc = $LASTEXITCODE
+    if ($levelsRc -eq 3) {
+        if (-not $levelsSaid) { Say-Block ($levelsOut -join "`n"); $levelsSaid = $true }
+    } elseif ($levelsRc -ne 0) {
+        Say-Block ($levelsOut -join "`n")
+        Say "LEVELS FAILED: no worker started. Correct test-levels.toml on $Branch, then run again."; $result = 11; break
+    }
+    # With more than one job a gate must not run a timed (exclusive) command: the host is not quiet. See lib/levels.py.
+    if ($Jobs -gt 1) {
+        $gatesOut = @(& $Py -I (Join-Path $Here 'lib/levels.py') exclusive-gates $RepoRoot $checkedRev $Plan)
+        if ($LASTEXITCODE -ne 0) {
+            Say-Block ($gatesOut -join "`n")
+            Say "EXCLUSIVE COMMAND IN A GATE: no worker started. Move the command to a level of test-levels.toml on $Branch, then run again."; $result = 11; break
+        }
+    }
+    # Between batches no worker runs: a regression checkpoint can run now (lib/checkpoint.py). A failure stops the run.
+    $cpCode = Invoke-Checkpoint 'after-batch' @('--every', $RegressionEvery)
+    if ($cpCode -eq 13) { Say 'CHECKPOINT: no worker started. The orchestrator must repair the plan head, then run again.'; $result = 13; break }
+    elseif ($cpCode -ne 0) { Say "CHECKPOINT ERROR (exit $cpCode): no worker started."; $result = 11; break }
     $tree = Join-Path $Work 'preflight/tree'
     $pickDir = if (Test-Path $tree) { Join-Path $tree "plans/$Plan" } else { $PlanDir }
 
@@ -598,7 +780,11 @@ while ($true) {
         $summary = Invoke-Pick summary $pickDir; $code = $LASTEXITCODE
         Say "no step to run: $summary"
         if ($code -ne 0 -and $amended.Count -gt 0) { Say "WAITING FOR AMENDMENT RECONCILIATION: $($amended -join ' ') (not an operator gate)" }
-        if ($code -eq 0) { Say 'ALL STEPS DONE'; $result = 0 }
+        if ($code -eq 0) {
+            Say 'ALL STEPS DONE'; $result = 0
+            $accCode = Invoke-Checkpoint 'acceptance'   # a target without test-levels.toml: nothing to do
+            if ($accCode -eq 13) { $result = 13 } elseif ($accCode -ne 0) { $result = 11 }
+        }
         elseif ($waitingOps.Count -gt 0 -or $code -eq 12) { Say "WAITING FOR OPERATOR: $($waitingOps -join ' ') (do the action, then run again)"; $result = 12 }
         else { Say 'BLOCKED or waiting'; $result = 11 }
         break
@@ -607,11 +793,14 @@ while ($true) {
     $iter++
     Say "batch ${iter}: $($batch -join ' ')"
     $procs = @{}
+    $batchDir = Join-Path $Work 'batch'   # markers of the batch: STEP.done, STEP.xwait (lib/checkpoint.py escalate)
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $batchDir
+    New-Item -ItemType Directory -Force $batchDir | Out-Null
     foreach ($sid in $batch) {
         $logf = Join-Path $Work "logs/worker-$sid.out"
         Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "results/$sid")
         $procs[$sid] = Start-Process -FilePath 'pwsh' -PassThru -NoNewWindow -RedirectStandardOutput $logf -ArgumentList @(
-            '-NoProfile', '-File', "`"$PSCommandPath`"", '-Repo', "`"$RepoRoot`"", '-Plan', $Plan, '-Agent', $Agent, '-Jobs', $Jobs, '-Worker', $sid, '-Checked', $checkedRev)
+            '-NoProfile', '-File', "`"$PSCommandPath`"", '-Repo', "`"$RepoRoot`"", '-Plan', $Plan, '-Agent', $Agent, '-Jobs', $Jobs, '-Worker', $sid, '-Checked', $checkedRev, '-Peers', ($batch -join ','))
     }
     foreach ($sid in $batch) { $procs[$sid].WaitForExit() }
     $limited = $false; $progressed = $false

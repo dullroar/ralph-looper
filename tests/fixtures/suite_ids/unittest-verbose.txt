@@ -1,0 +1,37 @@
+test_doc (sample_mod.Sample.test_doc)
+First line of doc. ... ok
+test_error (sample_mod.Sample.test_error) ... ERROR
+test_fail (sample_mod.Sample.test_fail) ... FAIL
+test_pass (sample_mod.Sample.test_pass) ... ok
+test_skip (sample_mod.Sample.test_skip) ... skipped 'not ready'
+test_sub (sample_mod.Sample.test_sub) ...
+  test_sub (sample_mod.Sample.test_sub) (i=1) ... FAIL
+
+======================================================================
+ERROR: test_error (sample_mod.Sample.test_error)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "sample_mod.py", line 12, in test_error
+    raise RuntimeError("boom")
+RuntimeError: boom
+
+======================================================================
+FAIL: test_fail (sample_mod.Sample.test_fail)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "sample_mod.py", line 9, in test_fail
+    self.assertEqual(1, 2)
+AssertionError: 1 != 2
+
+======================================================================
+FAIL: test_sub (sample_mod.Sample.test_sub) (i=1)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "sample_mod.py", line 21, in test_sub
+    self.assertEqual(i, 0 if i == 0 else 5)
+AssertionError: 1 != 5
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.001s
+
+FAILED (failures=2, errors=1, skipped=1)

@@ -1,0 +1,15 @@
+setUpClass (test_errc.B) ... ERROR
+test_c (test_errc.C.test_c) ... ok
+
+======================================================================
+ERROR: setUpClass (test_errc.B)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/s02c/errc/test_errc.py", line 7, in setUpClass
+    raise RuntimeError("class boom")
+RuntimeError: class boom
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)

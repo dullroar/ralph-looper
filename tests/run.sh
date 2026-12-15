@@ -222,7 +222,23 @@ r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 assert any(x.get("kind")=="gate" and x["gate"]=="fail" for x in r), r' "$W/gatefail/ledger.jsonl" || fail "no failing gate line"
 python3 -I "$HERE/lib/report.py" --work "$W" > "$TMP/report.out" || fail "report failed on test ledgers"
 
+echo "== 11c2. evidence records: one for each driver gate (tests/test_driver_evidence.py has the full cases) =="
+ev_count() { python3 -I -c 'import sys; print(sum(1 for l in open(sys.argv[1]) if l.strip()))' "$W/$1/evidence.jsonl"; }
+[ "$(ev_count gatefail)" = 1 ] || fail "gatefail: expected 1 evidence record"
+[ "$(ev_count script)" = 1 ] || fail "script: expected 1 evidence record"
+[ "$(ev_count operator)" = 2 ] || fail "operator: expected 2 evidence records (a wait and a pass)"
+git show plan/script:plans/script/steps/01-s.md | grep -Eq '^evidence: gate passed [0-9-]+ at tree [0-9a-f]{12} \(driver-verified\)$' || fail "step evidence has no tree"
+
+echo "== 11d. early stop: a stop, a repair and a kill between the failed attempt and its decision =="
+python3 -I "$HERE/tests/test_retry_policy.py" --driver bash --only smoke > "$TMP/early.out" 2>&1 || { cat "$TMP/early.out"; fail "early-stop cases (bash driver)"; }
+
+echo "== 11e. the owed level before the merge (tests/test_escalation.py has the cases) =="
+python3 -I "$HERE/tests/test_escalation.py" --driver bash > "$TMP/escalation.out" 2>&1 || { cat "$TMP/escalation.out"; fail "owed-level cases (bash driver)"; }
+
+echo "== 11f. regression checkpoints, acceptance and --check (tests/test_checkpoint.py has the cases) =="
+python3 -I "$HERE/tests/test_checkpoint.py" --driver bash > "$TMP/checkpoint.out" 2>&1 || { cat "$TMP/checkpoint.out"; fail "checkpoint cases (bash driver)"; }
+
 echo "== 12. --capabilities =="
-[ "$("$HERE/ralph-looper" --capabilities | paste -sd ' ' -)" = "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced" ] || fail "capabilities"
+[ "$("$HERE/ralph-looper" --capabilities | paste -sd ' ' -)" = "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop evidence-records test-levels checkpoints exclusive-checks" ] || fail "capabilities"
 [ -z "$(git status --porcelain)" ] || fail "repo working tree dirty at the end"
 echo "PASS"

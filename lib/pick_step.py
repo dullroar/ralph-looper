@@ -42,7 +42,7 @@ Commands:
   pick_step.py field FILE KEY       Print one front-matter value (a list prints one item a line).
   pick_step.py set FILE KEY VALUE   Set one scalar front-matter key.
   pick_step.py same SPEC FILE
-      Compare the driver-owned keys (gate, touches, agent, fallback, run) of two step files.
+      Compare the driver-owned keys (gate, touches, agent, fallback, run, test_level) of two step files.
       Exit 0 if they are equal. Else print the changed keys and exit 1.
   pick_step.py scope WORKTREE BASE SPEC STEP_FILE
       List the paths changed in WORKTREE since commit BASE (committed, staged, unstaged and
@@ -62,7 +62,7 @@ import sys
 from pathlib import Path
 
 
-DRIVER_KEYS = ("gate", "touches", "agent", "fallback", "run")
+DRIVER_KEYS = ("gate", "touches", "agent", "fallback", "run", "test_level")
 INDEX_FILES = ("memory/AGENTS.md", "plans/AGENTS.md", "scripts/AGENTS.md")
 CHECKER = "scripts/plan_preflight.py"
 MODEL_NOTE = ("One batch from declared constraints only (status, depends_on, touches, lane, slots). "

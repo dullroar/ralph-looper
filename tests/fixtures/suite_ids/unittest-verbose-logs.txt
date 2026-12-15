@@ -1,0 +1,52 @@
+test_error (__main__.Sample.test_error) ... ERROR
+test_fail (__main__.Sample.test_fail) ... FAIL
+test_log_pass (__main__.Sample.test_log_pass) ... application log line before the result
+ok
+test_log_warn (__main__.Sample.test_log_warn) ... WARNING:app:worker started
+ok
+test_pass (__main__.Sample.test_pass) ... ok
+test_skip (__main__.Sample.test_skip) ... skipped 'not ready'
+test_sub (__main__.Sample.test_sub) ...
+  test_sub (__main__.Sample.test_sub) (i=1) ... FAIL
+  test_sub (__main__.Sample.test_sub) (i=2) ... FAIL
+test_xfail (__main__.Sample.test_xfail) ... expected failure
+test_xpass (__main__.Sample.test_xpass) ... unexpected success
+
+======================================================================
+ERROR: test_error (__main__.Sample.test_error)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "sfx_mod.py", line 23, in test_error
+    raise RuntimeError("boom")
+RuntimeError: boom
+
+======================================================================
+FAIL: test_fail (__main__.Sample.test_fail)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "sfx_mod.py", line 20, in test_fail
+    self.assertEqual(1, 2)
+AssertionError: 1 != 2
+
+======================================================================
+FAIL: test_sub (__main__.Sample.test_sub) (i=1)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "sfx_mod.py", line 40, in test_sub
+    self.assertEqual(i, 0 if i == 0 else 5)
+AssertionError: 1 != 5
+
+======================================================================
+FAIL: test_sub (__main__.Sample.test_sub) (i=2)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "sfx_mod.py", line 40, in test_sub
+    self.assertEqual(i, 0 if i == 0 else 5)
+AssertionError: 2 != 5
+
+======================================================================
+UNEXPECTED SUCCESS: test_xpass (__main__.Sample.test_xpass)
+----------------------------------------------------------------------
+Ran 9 tests in 0.001s
+
+FAILED (failures=3, errors=1, skipped=1, expected failures=1, unexpected successes=1)

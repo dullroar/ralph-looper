@@ -100,7 +100,8 @@ class Runbook(unittest.TestCase):
 
     def test_each_block_is_used(self) -> None:
         used = {"env", "trace", "setup", "launch", "evidence", "amend", "validate", "early", "resume",
-                "reconcile", "finish", "wait-setup", "wait-launch", "wait-resume"}
+                "reconcile", "finish", "wait-setup", "wait-launch", "wait-resume",
+                "ckpt-setup", "ckpt-launch", "ckpt-repair", "ckpt-finish"}
         self.assertEqual(set(self.runs), used)
         self.assertLessEqual(set(self.expects), used)
 
@@ -117,7 +118,7 @@ class Runbook(unittest.TestCase):
         shutil.rmtree(self.tmp / "work/parallel-demo", ignore_errors=True)
         self.run_block("setup")
         self.run_block("launch", driver)
-        self.assertEqual((self.status("04-close"), self.launches("04-close")), ("pending", 1))
+        self.assertEqual((self.status("04-close"), self.launches("04-close")), ("blocked", 1))
         failure = self.run_block("evidence")
         self.assertTrue(failure.rstrip().endswith("0"))
         plan = self.tmp / "work/parallel-demo/parallel-plan/worktrees/_plan"
@@ -201,6 +202,19 @@ class Runbook(unittest.TestCase):
     def test_other_work_continues_while_a_step_waits(self) -> None:
         for name in ("wait-setup", "wait-launch", "wait-resume"):
             self.run_block(name)
+
+    def test_checkpoint_failure_repair_and_acceptance(self) -> None:
+        shutil.rmtree(self.tmp / "ckpt-demo", ignore_errors=True)
+        shutil.rmtree(self.tmp / "work/ckpt-demo", ignore_errors=True)
+        self.run_block("ckpt-setup")
+        self.run_block("ckpt-launch")
+        out = self.run_block("ckpt-repair")
+        self.assertIn("repair commit:", out)
+        self.run_block("ckpt-finish")
+        records = (self.tmp / "work/ckpt-demo/ckpt/evidence.jsonl").read_text(encoding="utf-8").splitlines()
+        kinds = [(r.get("kind"), r.get("result")) for r in map(json.loads, records)]
+        self.assertIn(("checkpoint", "fail"), kinds)
+        self.assertIn(("acceptance", "pass"), kinds)
 
     def test_documented_options_exist_in_both_drivers(self) -> None:
         text = GUIDE.read_text(encoding="utf-8")

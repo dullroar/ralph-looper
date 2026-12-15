@@ -36,7 +36,18 @@ a reopened step does not give a new first launch. A fallback launch is not a fir
 - `operator_merges`, `operator_waits`, `unavailable_routes`, `setup_failures`: outcome records without a
   launch. They are not in the launch counts. `operator_merges` counts logical steps. The others count records.
 A rate or ratio with a zero denominator is null in JSON and `n/a` in md and tsv.
-The md and tsv formats print three tables with a blank line between them: runs, attempt evidence, totals.
+
+Gate time. The gate line and the outcome line can have `gate_ms`, the duration of the driver gate. The first table
+has `gate_seconds_total` and `gate_seconds_median` for each route and model (`n/a` if no line has the field).
+`gate_runs_timed` (JSON) counts the launches with a gate time. Old lines without the field stay valid.
+
+Early stops (lib/retry.py). An outcome record with the disposition `escalated` and a `reason` is a launch that
+ended in a stop of the retries. It is a known outcome without a merge.
+- `escalated` (JSON) and the fourth table: the steps that were escalated, by reason. A step counts one time, with
+  the reason of its last escalation. An old record without a reason counts as `unknown`.
+- `attempts_by_number` (JSON) and the fifth table: for each attempt number, the launches and the verified merges.
+The md and tsv formats print five tables with a blank line between them: runs, attempt evidence, totals,
+escalated steps, attempts by number.
 """
 from __future__ import annotations
 
@@ -52,7 +63,7 @@ EVIDENCE = ("launches", "tracked_launches", "legacy_launches", "incomplete_outco
             "first_merge_known", "first_merges", "merged_steps")
 NOT_LAUNCHED = ("operator_merges", "operator_waits", "unavailable_routes", "setup_failures")
 RUN_COLS = ["route", "model", "steps", "attempts", "first_pass_rate", "seconds_total", "seconds_median",
-            "tokens_in", "tokens_out", "usd"]
+            "gate_seconds_total", "gate_seconds_median", "tokens_in", "tokens_out", "usd"]
 EVIDENCE_COLS = ["route", "model", "launches", "legacy_launches", "incomplete_outcomes", "unconfirmed_outcomes",
                  "unknown_outcomes", "first_launches", "first_gate_passes", "first_gate_observed",
                  "first_gate_pass_rate", "first_merges", "first_merge_known", "first_merge_rate", "merged_steps"]
@@ -127,6 +138,7 @@ def join_attempts(rows: list[dict]) -> tuple[list[dict], list[dict]]:
                         break
             if a is not None:
                 a["gate"] = r.get("gate", "none")
+                a["gate_ms"] = r.get("gate_ms")
         elif not kind:
             if a is None or a["run"] is not None:
                 a = new(r)
@@ -143,6 +155,14 @@ def gate_of(a: dict) -> str:
     return "none"
 
 
+def gate_ms_of(a: dict) -> int | None:
+    """The gate duration in milliseconds: the gate line first, then the outcome line. Old lines have none."""
+    for value in (a.get("gate_ms"), (a["outcome"] or {}).get("gate_ms")):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+    return None
+
+
 def result_of(a: dict) -> str:
     """merged, not-merged, legacy, incomplete or unconfirmed."""
     if a["outcome"] is None:
@@ -150,11 +170,11 @@ def result_of(a: dict) -> str:
     d = a["outcome"].get("disposition")
     if d == "merged":
         return "merged"
-    return "not-merged" if d in ("failed", "limit") else "unconfirmed"
+    return "not-merged" if d in ("failed", "escalated", "limit") else "unconfirmed"
 
 
 def new_group() -> dict:
-    return {"steps": set(), "attempts": 0, "first": 0, "first_pass": 0, "secs": [], "tok_in": 0,
+    return {"steps": set(), "attempts": 0, "first": 0, "first_pass": 0, "secs": [], "gate_ms": [], "tok_in": 0,
             "tok_out": 0, "usd": 0.0, "usd_reported": 0, **dict.fromkeys(EVIDENCE, 0)}
 
 
@@ -183,6 +203,8 @@ def summarize(ledgers: list[pathlib.Path], by: str) -> tuple[list[dict], list[di
             source = run or a["start"] or a["outcome"]
             g = groups.setdefault(group_key(source, extra), new_group())
             gate, result, step = gate_of(a), result_of(a), a["step"]
+            if gate_ms_of(a) is not None:
+                g["gate_ms"].append(gate_ms_of(a))
             if run is not None:
                 g["steps"].add((str(ledger), step))
                 g["attempts"] += 1
@@ -239,12 +261,37 @@ def summarize(ledgers: list[pathlib.Path], by: str) -> tuple[list[dict], list[di
             "attempts": g["attempts"], "first_attempts_with_gate": g["first"],
             "first_pass_rate": rate(g["first_pass"], g["first"]),
             "seconds_total": sum(g["secs"]), "seconds_median": statistics.median(g["secs"]) if g["secs"] else 0,
+            "gate_runs_timed": len(g["gate_ms"]),
+            "gate_seconds_total": round(sum(g["gate_ms"]) / 1000, 1) if g["gate_ms"] else None,
+            "gate_seconds_median": round(statistics.median(g["gate_ms"]) / 1000, 1) if g["gate_ms"] else None,
             "tokens_in": g["tok_in"], "tokens_out": g["tok_out"],
             "usd": round(g["usd"], 4) if g["usd_reported"] else None, **evidence(g)})
     sums = [{**({by: extra} if by else {}), **evidence(t),
              "launches_per_merged_step": rate(t["tracked_launches"], t["merged_steps"], 2),
              **{k: t[k] for k in NOT_LAUNCHED}} for extra, t in sorted(totals.items())]
     return out, sums, bad[0]
+
+
+def retry_stats(ledgers: list[pathlib.Path]) -> tuple[list[dict], list[dict]]:
+    """Steps that the driver escalated, by reason, and the launches and merges by attempt number."""
+    reasons: dict[str, int] = {}
+    numbers: dict[int, list[int]] = {}
+    for ledger in ledgers:
+        launches, _ = join_attempts(read_ledger(ledger, [0]))
+        escalated: dict = {}
+        for a in launches:
+            source = a["run"] or a["start"] or a["outcome"]
+            n = source.get("attempt")
+            if isinstance(n, int):
+                counts = numbers.setdefault(n, [0, 0])
+                counts[0] += 1
+                counts[1] += result_of(a) == "merged"
+            if a["outcome"] and a["outcome"].get("disposition") == "escalated":
+                escalated[a["step"]] = a["outcome"].get("reason") or "unknown"
+        for reason in escalated.values():
+            reasons[reason] = reasons.get(reason, 0) + 1
+    return ([{"reason": k, "steps": v} for k, v in sorted(reasons.items())],
+            [{"attempt": k, "launches": v[0], "merges": v[1]} for k, v in sorted(numbers.items())])
 
 
 def fmt(v, key: str) -> str:
@@ -283,6 +330,7 @@ def main() -> int:
         ledgers = sorted(root.rglob("ledger.jsonl"))
     try:
         rows, totals, bad = summarize(ledgers, a.by)
+        escalated, by_number = retry_stats(ledgers)
     except (OSError, UnicodeDecodeError):
         print("report: cannot read a ledger", file=sys.stderr)
         return 2
@@ -290,7 +338,8 @@ def main() -> int:
         print(f"report: {bad} malformed line(s)", file=sys.stderr)
         return 2
     if a.format == "json":
-        print(json.dumps({"rows": rows, "totals": totals, "malformed_lines": bad}, indent=2))
+        print(json.dumps({"rows": rows, "totals": totals, "escalated": escalated, "attempts_by_number": by_number,
+                          "malformed_lines": bad}, indent=2))
     else:
         lead = [a.by] if a.by else []
         # a launch without a run line (interrupted) is in the attempt evidence only
@@ -299,6 +348,11 @@ def main() -> int:
         print_table(lead + EVIDENCE_COLS, rows, a.format)
         print()
         print_table(lead + TOTAL_COLS, totals, a.format)
+        print()
+        print_table(["escalated_reason", "steps"], [{"escalated_reason": r["reason"], "steps": r["steps"]}
+                                                    for r in escalated], a.format)
+        print()
+        print_table(["attempt", "launches", "merges"], by_number, a.format)
         if bad:
             print(f"\nmalformed lines skipped: {bad}")
     return 0

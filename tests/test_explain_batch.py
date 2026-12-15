@@ -227,6 +227,7 @@ class ReadOnly(Base):
 
     def test_missing_checker_is_an_adoption_gap(self) -> None:
         self.step("01-a")
+        self.git("init", "-q")   # a repository of its own: a stray .git in a parent of the temporary folder must not win
         report = self.explain(1)
         self.assertEqual(report["selected"], ["01-a"])
         self.assertFalse(report["checker"]["present"])

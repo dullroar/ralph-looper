@@ -229,7 +229,9 @@ class BashDriver(unittest.TestCase):
         rc, out = self.run_loop(iterations=2)
         self.assertEqual((rc, self.calls(), len(self.checks())), (10, ["01-a", "01-a"], 1), out)
         rc, out = self.run_loop(iterations=1)  # a new process checks again
-        self.assertEqual((rc, len(self.checks())), (10, 1), out)
+        # Stop rule of step 03b: two launches with no change block the step.
+        # The second run finds the step blocked and exits 11 without a launch.
+        self.assertEqual((rc, len(self.checks())), (11, 1), out)
 
     def test_steps_added_by_an_audit_are_checked_before_the_next_batch(self) -> None:
         self.step("01-audit", extra=("plans/p/steps/*.md",))

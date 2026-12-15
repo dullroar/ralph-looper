@@ -1,0 +1,2 @@
+repo	revision	pr	full_runs_before	full_runs_after	median_seconds_before	median_seconds_after	ids_equal	faults_caught	lock_overlaps	verified_on
+dullroar/vips_mcp	fc35feb2fc8516730481c05db280f65996b8ee56	https://github.com/dullroar/vips_mcp/pull/23	6	3	410.13	215.91	yes	2	0	2026-12-15
