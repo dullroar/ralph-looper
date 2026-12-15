@@ -38,4 +38,10 @@ The gate passes. Record the revision, the commands, the results and each skipped
 
 ## Resume notes
 
-(none)
+- Saved work: `records/verification.md` (acceptance table, gaps), `memory/test-ci-efficiency.md` (lessons). Indexes rebuilt.
+- Passed in this run on `145de34`: `long-run`, `resume`, `plan_preflight.py --all`, `check_context.py`, `which pwsh` (7.7.1). `default` ran all files up to `test_schedule_replay.py`; it was still running when I stopped.
+- Not run: `bash tests/run.sh`, `bash tests/run-pwsh.sh`, the PowerShell review replay, and the end of `default`. The rows in `records/verification.md` say PENDING. Reason: the `default` group ran longer than the 10 minute limit and I could not wait for it (no sleep or monitor tool allowed).
+- Hosted job times (head and `2791d4a`) not read: `gh` is denied to the worker. Recorded in `records/verification.md`.
+- Observed phase: gate
+- Missing permission or path: `gh run` read access, none else
+- Next verification: run the gate; then replace each PENDING row in `records/verification.md` with the result.
