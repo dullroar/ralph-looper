@@ -31,6 +31,18 @@ The denominator. A repository leaves it only by a recorded owner decision.
 
 The gate passes. Record the revision, the commands, the results and each skipped check in this file.
 
+## Operator inputs (2026-12-15)
+
+In the runtime directory of this plan (`$RALPH_WORK/ralph-looper/test-scheduling`, outside Git):
+
+- `operator/owner-inventory.tsv`: the refreshed owner inventory from GitHub (`repo`, `archived`, `visibility`, `refreshed_on`). 37 repositories. This is the denominator.
+- `operator/owner-decisions.json`: deferred and exempt repositories.
+- `operator/assignment.tsv`: the shape and reason of each fleet row (from `fleet/render.py`), with `deferred` for the target that had unmerged plan branches.
+- `operator/receipts/<repo>.json`: one publication receipt for each published child (`pr`, `verified_head`, `accepted_tree`, `merge_commit`, `merged_tree`, `checks`, `published_on`): 26 fleet targets, the template and the pilot.
+- `$RALPH_WORK/fanout/test-scheduling/<wave>/`: the fan-out records of each wave (`pilot`, `template`, `fleet-1` to `fleet-13`).
+- `ralph-looper` itself adopts through this plan branch; it is published with the plan. Count it as `adopted` only when the declaration is on its default branch, otherwise `outstanding` with that reason.
+- An archived repository is `excluded`. A repository that is both exempt and archived is `excluded`.
+
 ## Resume notes
 
 (none)
