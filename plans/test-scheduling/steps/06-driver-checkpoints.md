@@ -7,6 +7,7 @@ touches:
   - ralph-looper.ps1
   - lib/checkpoint.py
   - tests/test_checkpoint.py
+  - tests/test_escalation.py
   - tests/run.sh
   - tests/run-pwsh.sh
 lane: none
@@ -33,6 +34,9 @@ Test both driver entry points with a fake agent: `regression_every` of 0, 1 and 
 
 
 Worker note (orchestrator, 2026-12-14): `pwsh` 7.7.1 is on the path of this run. Check it with `which pwsh` or `pwsh --version`, not with `command -v pwsh`: the builtin `command` is not on the agent allowlist, and a compound command that contains it is refused as a whole. The driver runs the gate, `command -v pwsh` included.
+
+
+Orchestrator decision (2026-12-14, after attempt 2): `tests/test_escalation.py` is in `touches` now. Acceptance on the frozen plan head is the design of this step, so a case of step 05 that ends with exit 0 and a declared full level that counts runs must expect the acceptance run (`full1`, `full2`) at the end. Change only those expectations. Do not remove a case, do not weaken an assertion, and do not change the cases that exit 11, have a weak full command, or have no declaration or an invalid one.
 
 ## Do not change
 
