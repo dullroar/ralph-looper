@@ -51,6 +51,11 @@
 # acceptance, level full, tree of the plan head). Without one it runs the full level with its test IDs. A pass prints
 # `ACCEPTED: full at <commit> tree <tree>` (exit 0). A failure prints `ACCEPTANCE FAILED` and exits 13.
 # -Check LEVEL runs a level on the plan head now (record of kind manual). Exit 0 or 13. It starts no worker.
+# A level with exclusive = true runs under exclusive.lock in the runtime root (RALPH_WORK): one holder for the host. An owed
+# exclusive level waits until the other steps of the batch have finished their work, then takes the lock (lib/checkpoint.py
+# escalate). Checkpoints, acceptance and -Check take the lock too. The evidence record has the wait, the load and the peers.
+# With more than one job, a step gate that has a command of an exclusive level stops the run before dispatch (exit 11).
+# -Check LEVEL prints the duration of each command and the load average.
 # Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked (also an amended or held step),
 #             12 waiting for operator, 13 a checkpoint, acceptance or -Check failed, 75 usage limit (handoff).
 #Requires -Version 7.0
@@ -73,7 +78,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if ($Capabilities) {
-    'step-agent', 'operator-step', 'script-step', 'local-agent', 'gate-from-plan-branch', 'touches-enforced', 'early-stop', 'evidence-records', 'test-levels', 'checkpoints' | ForEach-Object { Write-Output $_ }
+    'step-agent', 'operator-step', 'script-step', 'local-agent', 'gate-from-plan-branch', 'touches-enforced', 'early-stop', 'evidence-records', 'test-levels', 'checkpoints', 'exclusive-checks' | ForEach-Object { Write-Output $_ }
     exit 0
 }
 if ($Check -and $Check -notin 'regression', 'full') { [Console]::Error.WriteLine('ralph-looper: -Check needs regression or full'); exit 2 }
@@ -356,14 +361,15 @@ function Write-GateEvidence([hashtable]$a, [string]$result, [string]$gate, [stri
 # with Ok (exit 0: nothing owed or the level passed) and Message (the one line that the tool prints).
 function Invoke-Escalation([hashtable]$a, [string]$cwd, [string]$startRev, [string]$rel, [string]$testLevel) {
     $peerList = @($Peers -split ',' | Where-Object { $_ -and $_ -ne $a.Sid }) -join ','
-    $list = @('--escalate', '--repo', $RepoRoot, '--commit', $startRev, '--work', $Work, '--plan', $Plan, '--step', $a.Sid, '--route', $a.Route,
+    $list = @('--repo', $RepoRoot, '--commit', $startRev, '--work', $Work, '--plan', $Plan, '--step', $a.Sid, '--route', $a.Route,
         '--attempt', $a.Number, '--cwd', $cwd, '--step-file', $rel, '--shell', $(if ($GateShell -eq 'bash') { 'bash' } else { 'pwsh' }),
         '--default-timeout', $GateTimeoutMin.ToString([cultureinfo]::InvariantCulture))
     # An empty value is left out: older PowerShell 7 builds drop an empty argument.
     if ($peerList) { $list += @('--peers', $peerList) }
     if ($a.Id) { $list += @('--attempt-id', $a.Id) }
     if ($testLevel) { $list += @('--test-level', $testLevel) }
-    $msg = "$(& $Py -I $Usage @list 2>> (Join-Path $Work 'logs/evidence.err'))".Trim()
+    # lib/checkpoint.py escalate runs lib/usage.py --escalate. An exclusive owed level waits for the batch peers, then for the host lock.
+    $msg = "$(& $Py -I (Join-Path $Here 'lib/checkpoint.py') escalate --batch-dir (Join-Path $Work 'batch') --self $a.Sid -- --escalate @list 2>> (Join-Path $Work 'logs/evidence.err'))".Trim()
     $rc = $LASTEXITCODE
     if ($rc -ne 0 -and -not $msg) { $msg = "escalation check FAILED (exit $rc; see logs/evidence.err)" }
     return @{ Ok = ($rc -eq 0); Message = $msg }
@@ -644,7 +650,14 @@ function Invoke-Verify {
     $buf -join "`n"
 }
 
-if ($Worker) { Invoke-Step $Worker; exit 0 }
+if ($Worker) {
+    try { Invoke-Step $Worker } finally {   # the marker tells the exclusive checks of the batch peers that this step ended
+        $batchDir = Join-Path $Work 'batch'
+        New-Item -ItemType Directory -Force $batchDir | Out-Null
+        Set-Content -Path (Join-Path $batchDir "$Worker.done") -Value ''
+    }
+    exit 0
+}
 
 # ---- single instance: the lock handle is not inherited by child processes ----
 $LockHandle = Lock-File (Join-Path $Work '.lock') 0
@@ -712,6 +725,14 @@ while ($true) {
         Say-Block ($levelsOut -join "`n")
         Say "LEVELS FAILED: no worker started. Correct test-levels.toml on $Branch, then run again."; $result = 11; break
     }
+    # With more than one job a gate must not run a timed (exclusive) command: the host is not quiet. See lib/levels.py.
+    if ($Jobs -gt 1) {
+        $gatesOut = @(& $Py -I (Join-Path $Here 'lib/levels.py') exclusive-gates $RepoRoot $checkedRev $Plan)
+        if ($LASTEXITCODE -ne 0) {
+            Say-Block ($gatesOut -join "`n")
+            Say "EXCLUSIVE COMMAND IN A GATE: no worker started. Move the command to a level of test-levels.toml on $Branch, then run again."; $result = 11; break
+        }
+    }
     # Between batches no worker runs: a regression checkpoint can run now (lib/checkpoint.py). A failure stops the run.
     $cpCode = Invoke-Checkpoint 'after-batch' @('--every', $RegressionEvery)
     if ($cpCode -eq 13) { Say 'CHECKPOINT: no worker started. The orchestrator must repair the plan head, then run again.'; $result = 13; break }
@@ -772,6 +793,9 @@ while ($true) {
     $iter++
     Say "batch ${iter}: $($batch -join ' ')"
     $procs = @{}
+    $batchDir = Join-Path $Work 'batch'   # markers of the batch: STEP.done, STEP.xwait (lib/checkpoint.py escalate)
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $batchDir
+    New-Item -ItemType Directory -Force $batchDir | Out-Null
     foreach ($sid in $batch) {
         $logf = Join-Path $Work "logs/worker-$sid.out"
         Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Work "results/$sid")

@@ -7,9 +7,11 @@ Uses fixture text and a temporary directory. Costs no tokens.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -310,6 +312,107 @@ class DigestShow(Base):
 
     def test_show_unreadable(self):
         self.assertEqual(run("show", str(self.dir / "absent.toml"), "full").returncode, 2)
+
+
+class ExclusiveTest(unittest.TestCase):
+    """gate_clashes and HostLock (the exclusive checks)."""
+
+    def setUp(self):
+        sys.path.insert(0, str(HERE / "lib"))
+        import levels
+        self.levels = levels
+        self.data = {"levels": {
+            "regression": {"commands": ["python3 quick.py"]},
+            "full": {"commands": ["python3  timed.py  --all", "make bench"], "exclusive": True}}}
+
+    def clashes(self, gate):
+        return self.levels.gate_clashes(self.data, {"s1": gate})
+
+    def test_whole_command_in_a_chain_clashes(self):
+        for gate in ("python3 timed.py --all", "test -f a && python3 timed.py --all", "python3 timed.py --all; true",
+                     "x | make bench || y", "a &&\n  make bench"):
+            self.assertEqual(len(self.clashes(gate)), 1, gate)
+        self.assertEqual(self.clashes("make bench")[0], ("s1", "make bench", "full"))
+
+    def test_other_commands_do_not_clash(self):
+        for gate in ("python3 timed.py", "python3 timed.py --all --extra", "echo make bench", "python3 quick.py",
+                     "xmake bench", ""):
+            self.assertEqual(self.clashes(gate), [], gate)
+
+    def test_a_level_that_is_not_exclusive_never_clashes(self):
+        self.data["levels"]["full"]["exclusive"] = False
+        self.assertEqual(self.clashes("make bench"), [])
+
+    def test_host_lock_has_one_holder_and_frees_on_exit(self):
+        import tempfile
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            order = []
+            first = self.levels.HostLock(tmp, poll=0.02)
+            with first:
+                second = self.levels.HostLock(tmp, poll=0.02)
+
+                def other():
+                    with second:
+                        order.append("second")
+                t = threading.Thread(target=other)
+                t.start()
+                time.sleep(0.3)
+                order.append("first-done")
+            t.join(5)
+            self.assertEqual(order, ["first-done", "second"])
+            self.assertGreaterEqual(second.wait_ms, 200)
+            with self.levels.HostLock(tmp) as again:
+                self.assertLess(again.wait_ms, 200)
+
+    def test_runtime_root_is_two_levels_above_the_work_directory(self):
+        self.assertEqual(self.levels.runtime_root("/a/b/repo/plan"), Path("/a/b"))
+
+
+class GatesCommandTest(unittest.TestCase):
+    """levels.py exclusive-gates reads the declaration and the steps at a commit."""
+
+    def make(self, tmp, gate, status="pending"):
+        repo = Path(tmp)
+        (repo / "plans/p/steps").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        (repo / "test-levels.toml").write_text(VALID)
+        (repo / "plans/p/steps/01-a.md").write_text(
+            f"---\nid: 01-a\nstatus: {status}\ndepends_on: []\ntouches:\n  - a\nlane: none\ngate: {gate}\n---\n# a\n")
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e.x", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@e.x")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "x"], check=True, env=env)
+        return repo
+
+    def run_gates(self, repo):
+        return subprocess.run([sys.executable, str(LEVELS), "exclusive-gates", str(repo), "HEAD", "p"],
+                              capture_output=True, text=True)
+
+    def test_clash_is_refused_and_named(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.run_gates(self.make(tmp, "python3 scripts/secret_guard.py --tracked && true"))
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("step 01-a", r.stdout)
+            self.assertIn("python3 scripts/secret_guard.py --tracked", r.stdout)
+            self.assertIn("Move the command to a level", r.stdout)
+
+    def test_controls(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.run_gates(self.make(tmp, "test -f a.out")).returncode, 0)
+        with tempfile.TemporaryDirectory() as tmp:   # a step that is done has no gate to run
+            self.assertEqual(self.run_gates(self.make(tmp, "python3 scripts/secret_guard.py --tracked", "done")).returncode, 0)
+        with tempfile.TemporaryDirectory() as tmp:   # no declaration
+            repo = self.make(tmp, "python3 scripts/secret_guard.py --tracked")
+            subprocess.run(["git", "-C", str(repo), "rm", "-q", "test-levels.toml"], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "-m", "y"], check=True)
+            self.assertEqual(self.run_gates(repo).returncode, 0)
+
+    def test_bad_usage(self):
+        r = subprocess.run([sys.executable, str(LEVELS), "exclusive-gates", "x"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
 
 
 if __name__ == "__main__":

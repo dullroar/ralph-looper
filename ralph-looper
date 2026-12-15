@@ -37,6 +37,11 @@
 # gate and the scope check, a step that owes the regression or full level runs it before the merge (lib/usage.py
 # --escalate), with the log logs/check-<step>-<level>.out and an evidence record of kind escalation. A failed
 # owed check fails the attempt at the stage `escalation`. --reconcile --verify-only runs it too.
+# A level with exclusive = true runs under exclusive.lock in the runtime root (RALPH_WORK): one holder for the host. An owed
+# exclusive level waits until the other steps of the batch have finished their work, then takes the lock (lib/checkpoint.py
+# escalate). Checkpoints, acceptance and --check take the lock too. The evidence record has the wait, the load and the peers.
+# With more than one job, a step gate that has a command of an exclusive level stops the run before dispatch (exit 11).
+# --check LEVEL prints the duration of each command and the load average.
 # Between batches, with the driver lock held and no worker running, lib/checkpoint.py decides if a regression checkpoint
 # is due: `regression_every` merged steps (loop.yaml, default 0) since the last fresh record, or a merged step that ran
 # its owed level beside batch peers. The level runs in a detached worktree of the plan head (WORK/checkpoint/tree) and
@@ -72,8 +77,8 @@ while [ $# -gt 0 ]; do
     --reason) reason="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
     --verify-only) VERIFY_ONLY=1; shift ;;
     --check) mode=check; check_level="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
-    --capabilities) printf '%s\n' step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop evidence-records test-levels checkpoints; exit 0 ;;
-    -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
+    --capabilities) printf '%s\n' step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop evidence-records test-levels checkpoints exclusive-checks; exit 0 ;;
+    -h|--help) sed -n '2,56p' "$0"; exit 0 ;;
     *) echo "ralph-looper: unknown argument '$1'" >&2; exit 2 ;;
   esac
 done
@@ -232,12 +237,13 @@ record_evidence() {
 run_escalation() {
   local peers="" x
   for x in "${batch[@]:-}"; do [ -n "$x" ] && [ "$x" != "$sid" ] && peers+="${peers:+,}$x"; done
-  local -a a=(--escalate --repo "$REPO" --commit "$base" --work "$WORK" --plan "$plan" --step "$sid" --route "$exe"
+  local -a a=(--repo "$REPO" --commit "$base" --work "$WORK" --plan "$plan" --step "$sid" --route "$exe"
               --attempt "$((attempts+1))" --cwd "$swt" --step-file "$rel" --shell bash --default-timeout "$GATE_TIMEOUT_MIN")
   [ -n "$peers" ] && a+=(--peers "$peers")
   [ -n "$aid" ] && a+=(--attempt-id "$aid")
   [ -n "$test_level" ] && a+=(--test-level "$test_level")
-  escalation_msg="$(python3 -I "$HERE/lib/usage.py" "${a[@]}" 2>> "$WORK/logs/evidence.err" < /dev/null)"
+  # lib/checkpoint.py escalate runs lib/usage.py --escalate. An exclusive owed level waits for the batch peers, then for the host lock.
+  escalation_msg="$(python3 -I "$HERE/lib/checkpoint.py" escalate --batch-dir "$WORK/batch" --self "$sid" -- --escalate "${a[@]}" 2>> "$WORK/logs/evidence.err" < /dev/null)"
   local rc=$?
   [ "$rc" = 0 ] || [ -n "$escalation_msg" ] || escalation_msg="escalation check FAILED (exit $rc; see logs/evidence.err)"
   return "$rc"
@@ -623,6 +629,13 @@ while :; do
     printf '%s\n' "$levels_out"
     say "LEVELS FAILED: no worker started. Correct test-levels.toml on $BRANCH, then run again."; result=11; break
   fi
+  # With more than one job a gate must not run a timed (exclusive) command: the host is not quiet. See lib/levels.py.
+  if [ "$jobs" -gt 1 ]; then
+    gates_out="$(python3 -I "$HERE/lib/levels.py" exclusive-gates "$REPO" "$CHECKED" "$plan" 9>&-)" || {
+      printf '%s\n' "$gates_out"
+      say "EXCLUSIVE COMMAND IN A GATE: no worker started. Move the command to a level of test-levels.toml on $BRANCH, then run again."; result=11; break
+    }
+  fi
   # Between batches no worker runs: a regression checkpoint can run now (lib/checkpoint.py). A failure stops the run.
   checkpoint after-batch --every "$REGRESSION_EVERY"; cp_rc=$?
   if [ "$cp_rc" = 13 ]; then
@@ -688,9 +701,10 @@ while :; do
   iter=$((iter+1))
   say "batch $iter: ${batch[*]}"
   pids=()
+  rm -rf "$WORK/batch"; mkdir -p "$WORK/batch"   # markers of the batch: STEP.done, STEP.xwait (lib/checkpoint.py escalate)
   for sid in "${batch[@]}"; do
     rm -f "$WORK/results/$sid"
-    run_step "$sid" 9>&- &
+    { run_step "$sid"; : > "$WORK/batch/$sid.done"; } 9>&- &
     pids+=($!)
   done
   wait "${pids[@]}"   # not a bare `wait`: that would also wait for the tee process

@@ -29,7 +29,7 @@ git add -A; git commit -q -m init
 LOOP=(pwsh -NoProfile -File "$HERE/ralph-looper.ps1" -Repo "$R" -Plan pw)
 
 [ "$(pwsh -NoProfile -File "$HERE/ralph-looper.ps1" -Capabilities | paste -sd ' ' -)" = \
-  "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop evidence-records test-levels checkpoints" ] || fail "capabilities"
+  "step-agent operator-step script-step local-agent gate-from-plan-branch touches-enforced early-stop evidence-records test-levels checkpoints exclusive-checks" ] || fail "capabilities"
 
 echo "== 1. agent and script steps done; operator step waits (exit 12) =="
 rc=0; "${LOOP[@]}" > "$TMP/run1.out" 2>&1 || rc=$?

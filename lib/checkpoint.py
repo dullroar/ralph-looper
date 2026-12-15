@@ -16,7 +16,15 @@ Usage:
                first failing merge.
   acceptance   All steps are done. A fresh record of kind `acceptance` and level `full` for the tree of HEAD
                ends the run at once. Else the full level runs with its test IDs.
-  check        Run a level on HEAD now. The record has kind `manual`.
+  check        Run a level on HEAD now. The record has kind `manual`. It prints the duration of each command,
+               so a planner can see the time "alone" and "under load" (the load average is printed too).
+  escalate     checkpoint.py escalate [--batch-dir DIR --self STEP] -- USAGE-ARGS...
+               The owed-level check of a step (lib/usage.py --escalate, with the same arguments). If the owed level has
+               `exclusive = true`, it first waits until the batch peers have finished their work (DIR/<step>.done) or
+               wait for the same lock (DIR/<step>.xwait), then takes exclusive.lock. The record names the wait.
+
+An exclusive level runs under exclusive.lock in the runtime root (the parent of the parent of WORK): one holder for
+the host, also for two drivers and the children of one fan-out. A killed holder frees the lock (see levels.HostLock).
 
 Without test-levels.toml at HEAD the tool does nothing (exit 0, except for `check`: exit 2).
 A checkpoint never changes a step, an attempt count or the plan branch.
@@ -25,6 +33,7 @@ Needs Python 3.11 or later."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import os
 import platform
@@ -32,6 +41,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -129,6 +139,13 @@ def beside_peers(records, steps: list[str]) -> bool:
     return False
 
 
+def load_average():
+    try:
+        return round(os.getloadavg()[0], 2)
+    except (AttributeError, OSError):
+        return None
+
+
 def drop_tree(repo, folder: Path) -> None:
     if folder.exists():
         subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(folder)], capture_output=True)
@@ -155,8 +172,13 @@ def run_level(ctx, commit: str, level: str, kind: str, role: str, want_ids: bool
     logs.mkdir(parents=True, exist_ok=True)
     log = logs / f"checkpoint-{level}-{commit[:12]}.out"
     tree = git(repo, "rev-parse", f"{commit}^{{tree}}")
+    exclusive = bool(lv.get("exclusive"))
+    lock = levels.HostLock(levels.runtime_root(work)) if exclusive else contextlib.nullcontext()
     try:
-        commands, result = usage.run_commands(str(folder), log, lv["commands"], ctx["shell"], minutes)
+        with lock:
+            # The load is read when the commands start: the host has no other exclusive check then.
+            load = load_average()
+            commands, result = usage.run_commands(str(folder), log, lv["commands"], ctx["shell"], minutes)
         tree_after = evidence.tree_of(folder)
         ids, why, reason = None, "", ""
         if result == "pass" and want_ids and lv.get("ids"):
@@ -168,18 +190,18 @@ def run_level(ctx, commit: str, level: str, kind: str, role: str, want_ids: bool
                 f.write(f"{reason}\n")
     finally:
         drop_tree(repo, folder)
-    try:
-        load = round(os.getloadavg()[0], 2)
-    except (AttributeError, OSError):
-        load = None
+    conditions = {"peers": [], "load1": load, "exclusive": exclusive,
+                  "platform": f"{platform.system().lower()}-{platform.machine().lower()}"}
+    if exclusive:
+        conditions["lock_wait_ms"] = lock.wait_ms
     command, declaration = target.digests(level)
     rec = {"kind": kind, "role": role, "level": level, "plan": ctx["plan"], "step": None, "tree": tree,
            "exact": tree == tree_after, "commit": commit, "spec_commit": ctx["head"], "command_digest": command,
            "declaration_digest": declaration, "result": result, "commands": commands, "ids": ids,
-           "conditions": {"peers": [], "load1": load, "exclusive": False,
-                          "platform": f"{platform.system().lower()}-{platform.machine().lower()}"}}
+           "conditions": conditions}
     evidence.write_record(work, rec)
-    return {"result": result, "log": f"logs/{log.name}", "tree": tree, "commit": commit, "reason": reason}
+    return {"result": result, "log": f"logs/{log.name}", "tree": tree, "commit": commit, "reason": reason,
+            "commands": commands, "load1": load, "lock_wait_ms": getattr(lock, "wait_ms", None)}
 
 
 def after_batch(ctx, every: int) -> int:
@@ -249,6 +271,15 @@ def manual(ctx, level: str) -> int:
         print(f"check: level {level} is not declared; the full level runs")
         level = "full"
     done = run_level(ctx, head, level, "manual", "head", True)
+    commands = target.data["levels"][level]["commands"]
+    for i, c in enumerate(done["commands"]):
+        shown = commands[i] if i < len(commands) else "?"
+        note = " (timeout)" if c.get("timeout") else ("" if c.get("exit") == 0 else f" (exit {c.get('exit')})")
+        print(f"check: command {i + 1}: {c['ms'] / 1000:.1f} s{note}: {shown}")
+    total = sum(c["ms"] for c in done["commands"]) / 1000
+    waited = done["lock_wait_ms"]
+    print(f"check: total {total:.1f} s; load average {done['load1']}"
+          + (f"; waited {waited / 1000:.1f} s for the exclusive lock" if waited is not None else ""))
     if done["result"] == "pass":
         print(f"CHECK PASSED: {level} at {head[:12]} tree {done['tree'][:12]}")
         return 0
@@ -256,7 +287,74 @@ def manual(ctx, level: str) -> int:
     return FAILED
 
 
+def wait_for_peers(batch_dir: Path, me: str, peers: list[str], poll: float = 0.2) -> int:
+    """Wait until each peer has finished (STEP.done) or waits for the lock (STEP.xwait). Return the wait in ms."""
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    (batch_dir / f"{me}.xwait").write_text("", encoding="utf-8")
+    start = time.monotonic()
+    while True:
+        busy = [p for p in peers if not (batch_dir / f"{p}.done").exists() and not (batch_dir / f"{p}.xwait").exists()]
+        if not busy:
+            return int((time.monotonic() - start) * 1000)
+        time.sleep(poll)
+
+
+def owed_exclusive(a) -> bool:
+    """True if the level that the step owes has exclusive = true. Any problem: False (usage.py reports it)."""
+    raw = usage.declaration_at(a.repo, a.commit)
+    if raw is None or a.test_level not in ("", "regression", "full"):
+        return False
+    with tempfile.TemporaryDirectory(prefix="checkpoint-decl-") as tmp:
+        try:
+            decl, data = usage.load_declaration(levels, raw, tmp)
+            base_tree = git(a.repo, "rev-parse", f"{a.commit}^{{tree}}")
+            changed = [p for p in usage.tree_paths(a.cwd, base_tree, evidence.tree_of(a.cwd)) if p != a.step_file]
+        except (ValueError, Error, evidence.Bad, subprocess.SubprocessError, OSError):
+            return False
+        level = levels.owed(data, decl, changed, a.test_level or None)["level"]
+        if level == "focused":
+            return False
+        return bool(data["levels"].get(level, data["levels"]["full"]).get("exclusive"))
+
+
+def escalate(argv: list[str]) -> int:
+    """The owed-level check of a step, under exclusive.lock if the owed level is exclusive."""
+    if "--" not in argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    cut = argv.index("--")
+    own, uargs = argv[:cut], argv[cut + 1:]
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("--batch-dir", default="")
+    ap.add_argument("--self", dest="me", default="")
+    mine = ap.parse_args(own)
+    peek = argparse.ArgumentParser(add_help=False)
+    for name in ("--repo", "--commit", "--cwd", "--step-file", "--test-level", "--work", "--peers"):
+        peek.add_argument(name, default="")
+    a, _ = peek.parse_known_args(uargs)
+    os.environ.pop("GIT_DIR", None)
+    sys.argv = ["usage.py", "--escalate", *uargs]
+    if not owed_exclusive(a):
+        return usage.main()
+    peers = [p for p in a.peers.split(",") if p and p != mine.me]
+    peer_ms = wait_for_peers(Path(mine.batch_dir), mine.me, peers) if mine.batch_dir and mine.me else 0
+    original = evidence.write_record
+    with levels.HostLock(levels.runtime_root(a.work)) as lock:
+        def write_record(work, rec):
+            if rec.get("kind") == "escalation":
+                rec = dict(rec, conditions=dict(rec["conditions"], exclusive=True, lock_wait_ms=lock.wait_ms,
+                                                peer_wait_ms=peer_ms))
+            return original(work, rec)
+        evidence.write_record = write_record   # usage.py writes its records through this module
+        try:
+            return usage.main()
+        finally:
+            evidence.write_record = original
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["escalate"]:
+        return escalate(argv[1:])
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("mode", choices=("after-batch", "acceptance", "check"))
     ap.add_argument("repo")
