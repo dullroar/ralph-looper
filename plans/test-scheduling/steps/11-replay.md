@@ -1,6 +1,6 @@
 ---
 id: 11-replay
-status: pending
+status: done
 depends_on: [10-guides]
 touches:
   - plans/test-scheduling/records/replay.md
@@ -11,9 +11,9 @@ touches:
   - docs/orchestration.md
 lane: none
 gate: python3 tests/test_schedule_replay.py && RUNBOOK_DRIVER=pwsh python3 tests/test_schedule_replay.py && python3 scripts/run_runner_tests.py default && python3 scripts/run_runner_tests.py long-run && test -s plans/test-scheduling/records/replay.md && python3 scripts/check_context.py
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: claude claude-sonnet-5-5
+claimed_at: "2026-12-15T03:30:09Z"
+evidence: gate passed 2026-12-15 (driver-verified)
 ---
 
 # Replay one plan on the old and the new runner and record the numbers
