@@ -1,15 +1,15 @@
 ---
 id: 13-template-run
-status: pending
+status: done
 depends_on: [12-template-seed]
 touches:
   - plans/test-scheduling/records/template.tsv
 lane: none
 agent: operator
 gate: python3 scripts/check_records.py plans/test-scheduling/records/template.tsv --min-rows 1 --columns repo,revision,pr,declaration_sha256,accepted_tree,verified_on --require repo=dullroar/repo-template --match 'revision=[0-9a-f]{40}' --match 'pr=https://github\.com/dullroar/repo-template/pull/[0-9]+' --match 'declaration_sha256=[0-9a-f]{64}' --match 'accepted_tree=[0-9a-f]{40}' --match 'verified_on=[0-9]{4}-[0-9]{2}-[0-9]{2}'
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: operator
+claimed_at: "2026-12-15T03:43:24Z"
+evidence: gate passed 2026-12-15 (operator step, driver-verified)
 ---
 
 # Run and publish the template child
