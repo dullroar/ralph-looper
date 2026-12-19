@@ -46,8 +46,8 @@ These practices apply to this repository as of December 2026.
   - A report that logs split in two streams loses test IDs. Print the report
     to its own stream. A `ci_only` command goes in `ci_only` and never in
     `commands`. Commit the index entry of a plan before the audit.
-  - Fleet: 37 repositories, 21 adopted, 7 declaration only, 3 deferred,
-    3 exempt, 2 excluded, 1 outstanding (this repository, until publication).
+  - Fleet: 37 repositories, 22 adopted (this repository included),
+    7 declaration only, 3 deferred, 3 exempt, 2 excluded, 0 outstanding.
   - Tokens: no controlled before and after number exists (G2). Do not
     claim a token saving.
   - A hosted CI time of the new tests was not read in the step `20-verify`
