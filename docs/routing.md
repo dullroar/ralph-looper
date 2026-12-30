@@ -56,7 +56,11 @@ After a batch, with no worker running, the driver runs two more checks. See [tes
 - **Checkpoint.** After `regression_every` merged steps (key of `loop.yaml`), or after a step that ran its owed level beside batch peers, the driver runs the regression level on the plan head. A failure prints `CHECKPOINT FAILED`, names the first failing merge, starts no worker, counts no attempt and exits 13.
 - **Acceptance.** When all steps are done, the driver runs the full level on the plan head, unless a fresh record exists. A pass prints `ACCEPTED`. A failure prints `ACCEPTANCE FAILED` and exits 13. A target without `test-levels.toml` prints one notice and runs as before.
 
-`ralph-looper --evidence` reads the evidence of the plan head and starts no worker. `ralph-looper --check regression|full` runs a level on the plan head now and exits 0 or 13.
+`ralph-looper --evidence` reads the evidence of the plan head and starts no worker.
+`ralph-looper --check regression|full` runs a level on the plan head without a worker.
+If only the full level is declared, a regression request runs the full level.
+The driver exits 0 for a pass and 13 for a failed check.
+It exits 11 if the plan head has no `test-levels.toml` and 2 for an invalid level name.
 
 After a failed attempt, the driver also decides if a retry can help. If not, it blocks the step and prints `NEEDS ORCHESTRATOR` (see the [orchestrator guide](orchestration.md#needs-orchestrator)).
 
@@ -96,12 +100,13 @@ Later plans check these words before they start.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | All steps are done. |
+| 0 | All steps are done in a normal run, or the requested command succeeded. |
+| 2 | Invalid arguments or a setup error, such as a missing steps folder. |
 | 3 | Another loop runs for this plan. |
 | 10 | Stopped early (pause, stop, iteration budget or cost cap). |
 | 11 | Blocked, or no step can run. Also an amended or held step, or a failed preflight. |
 | 12 | Waiting for operator. |
-| 13 | A checkpoint, acceptance or `--check` failed. No worker started. |
+| 13 | A checkpoint, acceptance or `--check` failed. The check itself starts no worker. |
 | 75 | Usage limit (handoff). |
 
 ## Routing policy for plan authors

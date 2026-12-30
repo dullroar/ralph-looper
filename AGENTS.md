@@ -66,7 +66,9 @@ gist: "Read me when: <the situation in which an agent needs this file>"
 
 ### Generated indexes
 
-Run `python3 scripts/build_indexes.py` after any change to a memory, a plan or a script. CI runs the same script with `--check` and fails if an index is stale. Run `python3 scripts/check_context.py` to run all checks.
+Run `python3 scripts/build_indexes.py` after any change to a memory, a plan or a script.
+CI runs `python3 scripts/check_context.py` with the pinned `context.index-freshness`
+control. Plan preflight, secret scans and runner tests have separate CI steps.
 
 ## Validation
 
