@@ -169,7 +169,9 @@ A plan follows [repo-template](https://github.com/dullroar/repo-template): `plan
 
 Optional `plans/<plan>/loop.yaml` (flat `key: value` lines): `jobs`, `max_attempts`, `step_timeout_minutes`, `gate_timeout_minutes`, `regression_every`, `max_usd`, `max_step_usd`, and `<agent>_model_<standard|light>`, `<agent>_effort_<standard|light>`. A step can set `tier: light` in its front matter.
 
-Exit codes: 0 all done, 3 already running, 10 stopped early, 11 blocked (also an amended or held step, or a failed preflight), 12 waiting for an operator step, 13 a checkpoint, acceptance or `--check` failed (no worker started), 75 usage limit (with `--on-limit handoff`; run again with another agent).
+See the [exit codes](docs/routing.md#exit-codes). For a normal run, 0 means
+all steps are done. For `--check`, 0 means the requested check passed.
+For exit 75 with `--on-limit handoff`, run again with another agent.
 
 `--evidence` says if the evidence of the plan head is fresh, stale or missing. `--check regression|full` runs a level on the plan head now.
 
