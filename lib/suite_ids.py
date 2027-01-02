@@ -4,7 +4,7 @@
 Reads test IDs from three report formats and compares two ID lists exactly.
 Uses only the standard library.
 
-  suite_ids.py collect unittest-verbose LOG [--out FILE]
+  suite_ids.py collect unittest-verbose LOG [--out FILE] [--command-ends N,N,...]
   suite_ids.py collect pytest-verbose LOG [--out FILE]
   suite_ids.py collect junit GLOB [--out FILE]
   suite_ids.py collect lines FILE [--out FILE]
@@ -30,6 +30,7 @@ cannot be read, has no test or does not match its summary."""
 import argparse
 import glob
 import hashlib
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -98,6 +99,31 @@ def _test_id(name: str, path: str) -> str:
     return path if path.endswith("." + name) else path + "." + name
 
 
+# IsolatedAsyncioTestCase can write a slow-task diagnostic after the dots and
+# before the runner writes its status. Never infer a status from a diagnostic.
+_SLOW_TASK = re.compile(r"Executing <Task (?:pending|finished|cancelling|cancelled) name=.+ coro=<.+>.*> took \d+\.\d{3} seconds")
+
+
+def _unittest_lines(text):
+    prefix = None
+    for line in text.splitlines():
+        if prefix is not None:
+            if _SLOW_TASK.fullmatch(line):
+                continue
+            if _kind_of(line):
+                yield prefix + line
+                prefix = None
+                continue
+            raise SummaryError(_MISMATCH + "incomplete async result")
+        head, sep, status = line.partition(" ... ")
+        if sep and _SLOW_TASK.fullmatch(status) and _HEAD.fullmatch(head):
+            prefix = head + sep
+        else:
+            yield line
+    if prefix is not None:
+        raise SummaryError(_MISMATCH + "incomplete async result")
+
+
 def parse_unittest_verbose(text: str):
     rows = []
     pending = None  # (id, saw_subtest) of a test line without a status
@@ -117,7 +143,7 @@ def parse_unittest_verbose(text: str):
             add("errors", pending[0], is_test=False)  # no status and no subtest: unfinished
         pending = None
 
-    for line in text.splitlines():
+    for line in _unittest_lines(text):
         sub = _SUB.match(line)
         if sub and pending is not None:
             kind = _kind_of(sub.group("status"))
@@ -203,6 +229,41 @@ def check_summary(text: str, tests: int, kinds) -> None:
             differ.append(f"{key} parsed {kinds.get(key, 0)}, summary {counts[key]}")
     if differ:
         raise SummaryError(_MISMATCH + "; ".join(differ))
+
+
+def command_reports(path, ends):
+    """Read complete command outputs by byte offset, including the command in the first line."""
+    try:
+        start = 0
+        with open(path, "rb") as log:
+            size = os.fstat(log.fileno()).st_size
+            for value in ends.split(","):
+                end = int(value)
+                if not start < end <= size:
+                    raise ReportError("invalid command boundaries")
+                block = log.read(end - start)
+                if len(block) != end - start or not block.startswith(b"$ "):
+                    raise ReportError("invalid command boundaries")
+                yield block.decode("utf-8")
+                start = end
+            if start != size or log.read(1):
+                raise ReportError("incomplete command boundaries")
+    except (OSError, ValueError, OverflowError) as exc:
+        raise ReportError(f"cannot read command output: {exc}") from exc
+
+
+def unittest_inventory(path, ends):
+    reports = command_reports(path, ends) if ends else [read_text(path)]
+    combined = []
+    for text in reports:
+        rows, tests, kinds = parse_unittest_verbose(text)
+        if rows:
+            check_summary(text, tests, kinds)
+            combined.extend(rows)
+        elif ends and (re.search(r"-m\s+unittest\b", text.partition("\n")[0])
+                       or any(_RAN.match(line) or _HEAD.match(line) for line in text.splitlines())):
+            raise SummaryError(_MISMATCH + "unittest command has no readable tests")
+    return combined
 
 
 # ---- pytest verbose --------------------------------------------------------
@@ -350,11 +411,10 @@ def render(rows) -> str:
 
 
 def cmd_collect(args) -> int:
+    if args.command_ends is not None and (not args.command_ends or args.format != "unittest-verbose"):
+        raise ReportError("--command-ends needs byte offsets and unittest-verbose")
     if args.format == "unittest-verbose":
-        text = read_text(args.source)
-        rows, tests, kinds = parse_unittest_verbose(text)
-        if rows:
-            check_summary(text, tests, kinds)
+        rows = unittest_inventory(args.source, args.command_ends)
     elif args.format == "pytest-verbose":
         text = read_text(args.source)
         rows = parse_pytest_verbose(text)
@@ -442,6 +502,7 @@ def main(argv=None) -> int:
     col.add_argument("format", choices=("unittest-verbose", "pytest-verbose", "junit", "lines"))
     col.add_argument("source")
     col.add_argument("--out")
+    col.add_argument("--command-ends", help="comma-separated end offsets in the driver log, in bytes")
     cmp_ = sub.add_parser("compare")
     cmp_.add_argument("before")
     cmp_.add_argument("after")

@@ -191,6 +191,77 @@ class PytestVerboseTests(Base):
         self.assertIn("no test", stderr)
 
 
+class CommandTests(Base):
+    def source(self, *outputs):
+        log = self.tmp / "level.log"
+        ends = []
+        with log.open("wb") as handle:
+            for data in outputs:
+                handle.write(data.encode("utf-8"))
+                ends.append(handle.tell())
+        return log, ",".join(map(str, ends))
+
+    def test_driver_collects_both_commands_and_keeps_duplicates(self):
+        sys.path.insert(0, str(HERE / "lib"))
+        try:
+            import usage
+        finally:
+            sys.path.pop(0)
+        self.write("test_one.py", "import unittest\nclass Case(unittest.TestCase):\n    def test_ok(self): pass\n")
+        run_suite = f'"{sys.executable}" -m unittest -v test_one'
+        log, store = self.tmp / "commands.log", self.tmp / "ids.tsv"
+        ends = []
+        commands, result = usage.run_commands(str(self.tmp), log,
+                                              ["echo ready", run_suite, run_suite, "echo done"],
+                                              "bash", 1, ends=ends)
+        self.assertEqual(result, "pass", log.read_text())
+        self.assertEqual(len(ends), len(commands))
+        self.assertEqual(ends[-1], log.stat().st_size)
+        ids, reason = usage.collect_ids(str(self.tmp), "unittest-verbose", log, store, ends=ends)
+        self.assertEqual(reason, "")
+        self.assertEqual((ids["passed"], ids["duplicate"]), (2, 1))
+        self.assertEqual(store.read_text().splitlines(), ["pass\ttest_one.Case.test_ok"] * 2)
+
+    def test_boundaries_use_bytes_and_require_every_result(self):
+        report = (FIX / "unittest-verbose-clean.txt").read_text(encoding="utf-8")
+        test = "$ python -m unittest -v\n" + report
+        path, ends = self.source("$ echo ready\n✓\n", test, "$ echo done\ndone\n")
+        code, stdout, stderr = run("collect", "unittest-verbose", path, "--command-ends", ends)
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("total=4 pass=3", stdout)
+        for bad in ("", "0", "x", "4,2", ends.split(",")[0], ends + ",999999999999"):
+            with self.subTest(ends=bad):
+                self.assertEqual(run("collect", "unittest-verbose", path, "--command-ends", bad)[0], 2)
+
+    def test_two_counts_cannot_cancel_each_other_or_fake_a_boundary(self):
+        text = (FIX / "unittest-verbose-clean.txt").read_text(encoding="utf-8")
+        report = "$ python -m unittest -v\n" + text
+        for blocks in ((report.replace("4 tests", "3 tests"), report.replace("4 tests", "5 tests")),
+                       (report, report.split("Ran ")[0]), (report, "$ python -m unittest -v\n"),
+                       (report, "$ script\nRan 3 tests in 1s\nOK\n"), (report + report,)):
+            with self.subTest(outputs=len(blocks)):
+                path, ends = self.source(*blocks)
+                out = self.tmp / "broken.tsv"
+                code, stdout, stderr = run("collect", "unittest-verbose", path, "--command-ends", ends,
+                                           "--out", out)
+                self.assertEqual(code, 2, stderr)
+                self.assertIn(PREFIX, stderr)
+                self.assertEqual(stdout, "")
+                self.assertFalse(out.exists())
+
+    def test_slow_async_task_needs_a_real_status(self):
+        text = (FIX / "unittest-verbose-clean.txt").read_text(encoding="utf-8")
+        message = "Executing <Task finished name='Task-2' coro=<Case.test_one() done> result=None> took 0.234 seconds\n"
+        source = self.write("async.txt", text.replace(" ... ok", " ... " + message * 2 + "ok"))
+        out, summary = self.collect("unittest-verbose", source)
+        self.assertIn("total=4 pass=3 fail=0 error=0 skip=1", summary)
+        self.assertIn("pass\t__main__.Sample.test_pass", out.read_text(encoding="utf-8"))
+        for end in ("", "noise\nok\n", "test_other (Sample) ... ok\n"):
+            with self.subTest(end=end):
+                bad = text.replace(" ... ok\n", " ... " + message + end, 1)
+                self.assertEqual(run("collect", "unittest-verbose", self.write("bad.txt", bad))[0], 2)
+
+
 class SummaryTests(Base):
     """The inventory of a verbose unittest report must match the summary of the suite."""
 

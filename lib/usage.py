@@ -189,7 +189,8 @@ def levels_preflight(a: argparse.Namespace) -> int:
     return 0
 
 
-def run_commands(cwd: str, log: pathlib.Path, commands: list, shell: str, minutes: float) -> tuple[list, str]:
+def run_commands(cwd: str, log: pathlib.Path, commands: list, shell: str, minutes: float,
+                 *, ends: list[int] | None = None) -> tuple[list, str]:
     """Run the commands of a level in order, in CWD. Output goes to LOG. Stop at the first failure.
 
     Return ([{exit, ms, timeout}], result) with the result pass, fail, timeout or error. The timeout is for the level."""
@@ -224,6 +225,9 @@ def run_commands(cwd: str, log: pathlib.Path, commands: list, shell: str, minute
                 out.write(f"cannot start the command: {exc.strerror}\n".encode("utf-8"))
                 done.append({"exit": 127, "ms": 0, "timeout": False})
                 return done, "error"
+            if ends is not None:
+                # Only the runner knows the boundary. A command can print a line that starts with "$ ".
+                ends.append(out.tell())
             done.append({"exit": code, "ms": int((time.monotonic() - start) * 1000), "timeout": timed_out})
             if timed_out or code != 0:
                 result = "timeout" if timed_out else "fail"
@@ -231,12 +235,13 @@ def run_commands(cwd: str, log: pathlib.Path, commands: list, shell: str, minute
     return done, result
 
 
-def collect_ids(cwd: str, spec: str, log: pathlib.Path, store: pathlib.Path):
+def collect_ids(cwd: str, spec: str, log: pathlib.Path, store: pathlib.Path, *, ends=None):
     """Return ({passed, failed, skipped, duplicate, digest}, "") or (None, reason) if the IDs are unknown."""
     fmt, _, source = spec.partition(":")
     store.parent.mkdir(parents=True, exist_ok=True)
+    boundary = (["--command-ends", ",".join(map(str, ends))] if fmt == "unittest-verbose" and ends else [])
     run = subprocess.run([sys.executable, "-I", str(HERE / "suite_ids.py"), "collect", fmt,
-                          str(log) if fmt in ("unittest-verbose", "pytest-verbose") else source, "--out", str(store)],
+                          str(log) if fmt in ("unittest-verbose", "pytest-verbose") else source, "--out", str(store), *boundary],
                          cwd=cwd, capture_output=True, text=True)
     if run.returncode != 0:
         return None, ((run.stderr or run.stdout).strip().splitlines() or ["unreadable report"])[-1]
@@ -292,9 +297,10 @@ def base_ids(a, levels, lv, level, base_tree, digests, logs, rule):
         return None, [], False, "cannot make the base worktree"
     try:
         log = logs / f"check-{a.step}-{level}-base.out"
-        commands, result = run_commands(str(folder), log, lv["commands"], a.shell, a.minutes)
+        ends = []
+        commands, result = run_commands(str(folder), log, lv["commands"], a.shell, a.minutes, ends=ends)
         after = evidence.tree_of(folder)
-        ids, why = (collect_ids(str(folder), lv["ids"], log, store) if result == "pass" else (None, "the base run failed"))
+        ids, why = (collect_ids(str(folder), lv["ids"], log, store, ends=ends) if result == "pass" else (None, "the base run failed"))
         level_record(a, "base", level, base_tree, after, str(folder), digests, commands, result, ids, rule)
         if ids is None:
             return None, [c["ms"] for c in commands], False, f"unknown IDs of the base tree: {why}"
@@ -337,11 +343,13 @@ def escalate(a: argparse.Namespace) -> int:
         logs.mkdir(parents=True, exist_ok=True)
         log = logs / f"check-{a.step}-{level}.out"
         shown = f"{level} level, rule {rule}"
-        commands, result = run_commands(a.cwd, log, lv["commands"], a.shell, a.minutes)
+        ends = []
+        commands, result = run_commands(a.cwd, log, lv["commands"], a.shell, a.minutes, ends=ends)
         tree_after = evidence.tree_of(a.cwd)
         ids, why, compare, reason = None, "", None, ""
         if result == "pass" and lv.get("ids"):
-            ids, why = collect_ids(a.cwd, lv["ids"], log, pathlib.Path(a.work) / "ids" / f"{tree}-{level}.tsv")
+            ids, why = collect_ids(a.cwd, lv["ids"], log, pathlib.Path(a.work) / "ids" / f"{tree}-{level}.tsv",
+                                   ends=ends)
         if result != "pass":
             last = commands[-1] if commands else {}
             reason = ("timeout" if result == "timeout" else f"command {len(commands)} exit {last.get('exit')}")
