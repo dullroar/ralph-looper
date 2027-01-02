@@ -184,11 +184,14 @@ def run_level(ctx, commit: str, level: str, kind: str, role: str, want_ids: bool
         with lock:
             # The load is read when the commands start: the host has no other exclusive check then.
             load = load_average()
-            commands, result = usage.run_commands(str(folder), log, lv["commands"], ctx["shell"], minutes)
+            ends = []
+            commands, result = usage.run_commands(str(folder), log, lv["commands"], ctx["shell"], minutes,
+                                                  ends=ends)
         tree_after = evidence.tree_of(folder)
         ids, why, reason = None, "", ""
         if result == "pass" and want_ids and lv.get("ids"):
-            ids, why = usage.collect_ids(str(folder), lv["ids"], log, work / "ids" / f"{tree}-{level}.tsv")
+            ids, why = usage.collect_ids(str(folder), lv["ids"], log, work / "ids" / f"{tree}-{level}.tsv",
+                                         ends=ends)
             if ids is None and kind == "acceptance":
                 result, reason = "fail", f"the test IDs are unreadable: {why}"
         if reason:
